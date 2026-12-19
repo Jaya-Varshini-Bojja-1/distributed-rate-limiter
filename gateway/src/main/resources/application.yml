@@ -1,6 +1,29 @@
 spring:
   application:
     name: gateway
+  threads:
+    virtual:
+      enabled: true
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisReactiveAutoConfiguration
+  # Backend HTTP client only. Redis command and connect timeouts stay inside rate-limiter-core.
+  http:
+    client:
+      connect-timeout: ${gateway.http.connect-timeout}
+      read-timeout: ${gateway.http.response-timeout}
 
 server:
   port: 8080
+
+gateway:
+  redis:
+    host: ${REDIS_HOST:localhost}
+    port: ${REDIS_PORT:6379}
+    password: ${REDIS_PASSWORD:}
+  demo-base-url: ${DEMO_BASE_URL:http://localhost:8082}
+  http:
+    connect-timeout: 2s
+    response-timeout: 10s

@@ -2,7 +2,7 @@
 
 A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce per-client API rate limits across multiple gateway instances using a **Token Bucket** stored in Redis and evaluated atomically with a Lua script.
 
-**Current status:** Milestone 4 — in-memory orders API in `demo-service`. Gateway filters, the dashboard, and deployment are **planned, not implemented**. The admin API and snapshot endpoint have no authentication yet (Milestone 7). The gateway does not forward to the demo service yet.
+**Current status:** Milestone 5 — gateway request path. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It does not poll the configuration snapshot yet (Milestone 6), so a process with no snapshot returns `503` for `/api/**`. The dashboard and deployment are **planned, not implemented**. The admin API and snapshot endpoint have no authentication yet (Milestone 7).
 
 | Area | Status |
 |---|---|
@@ -12,9 +12,9 @@ A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce 
 | Plans, clients, API keys, and policies in PostgreSQL | Implemented (Milestone 1) |
 | Admin API on `config-service` | Implemented (Milestone 1). Open locally; do not expose it publicly |
 | `GET /internal/v1/snapshot` and ETag | Implemented (Milestone 2). Open locally; internal token is Milestone 7 |
-| Token Bucket / Redis Lua | Implemented in `rate-limiter-core` (Milestone 3). The gateway does not call it yet |
-| Demo service orders API | Implemented (Milestone 4). In memory on port 8082. Not in Compose. The gateway does not forward yet |
-| Gateway filters and snapshot refresh | Planned (Milestones 5–6) |
+| Token Bucket / Redis Lua | Implemented in `rate-limiter-core` (Milestone 3) and enforced by the gateway (Milestone 5) |
+| Demo service orders API | Implemented (Milestone 4). In memory on port 8082. Not in Compose. The gateway forwards `/api/**` to it |
+| Gateway request path | Implemented (Milestone 5). Snapshot refresh is still Milestone 6 |
 | Security, dashboard, metrics, two-gateway load test, EC2 | Planned (Milestones 7–11) |
 
 ---
@@ -47,7 +47,7 @@ API clients will send requests through an API gateway with an `X-API-Key` header
 
 ## Architecture
 
-**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, and the in-memory demo orders API. PostgreSQL and Redis stay on a private Docker network. The gateway does not poll the snapshot or forward to the demo service yet.
+**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, and the gateway request path. PostgreSQL and Redis stay on a private Docker network. The gateway forwards `/api/**` after an API-key and Token Bucket check. It does not poll the snapshot yet.
 
 **Planned runtime:**
 
@@ -69,31 +69,31 @@ flowchart LR
 
 | Component | Role | Status |
 |---|---|---|
-| **Gateway** | Authenticate API keys, apply Token Bucket, forward to the demo service | Skeleton only |
-| **rate-limiter-core** | Redis Lua Token Bucket library used by the gateway | Implemented (Milestone 3). Not wired into the gateway yet |
+| **Gateway** | Authenticate API keys, apply Token Bucket, forward `/api/**` to the demo service | Request path implemented (Milestone 5). Snapshot refresh is Milestone 6 |
+| **rate-limiter-core** | Redis Lua Token Bucket library used by the gateway | Implemented (Milestone 3) and called by the gateway |
 | **Configuration Service** | Admin CRUD, PostgreSQL, and the snapshot endpoint | Admin API and snapshot endpoint implemented |
 | **snapshot-api** | Shared snapshot records (no Redis / HTTP) | Records implemented |
-| **Demo service** | In-memory orders API the gateway will forward to | Implemented (Milestone 4). No rate limiting. Not in Compose |
+| **Demo service** | In-memory orders API the gateway forwards to | Implemented (Milestone 4). No rate limiting. Not in Compose |
 | **PostgreSQL 16** | Durable plans, clients, keys, policies | Schema applied by Flyway when `config-service` starts |
 | **Redis 7** | Token buckets and later metrics | Bucket library implemented. Metrics are still Milestone 9. Compose Redis is local infra only |
 | **React dashboard** | Admin UI | Placeholder directory |
 | **nginx** | TLS, same-origin admin, public `/api/` | Placeholder directory |
 
-### Planned request flow
+### Request flow
 
-1. Client calls `GET /api/...` with `X-API-Key`.
-2. Gateway matches a route, hashes the key, loads the client from an in-memory snapshot.
-3. Gateway picks the most specific policy and calls Redis (`EVALSHA`).
-4. If allowed, it forwards the request (API key stripped, `X-Client-Id` set). If not, it returns `429`.
+1. Client calls `/api/...` with `X-API-Key`.
+2. Gateway keeps or replaces `X-Request-Id`, hashes the key, and loads the client from the in-memory snapshot.
+3. Gateway picks the most specific policy and calls Redis once (`EVALSHA`).
+4. If allowed, or if Redis is unavailable after the key and client checks, it forwards the request (API key stripped, trusted `X-Client-Id` set). A denied request returns `429` and is not forwarded.
 
-The gateway will **not** query PostgreSQL per request. It will refresh a snapshot from the Configuration Service about every 10 seconds.
+The gateway does **not** query PostgreSQL. It does not refresh the snapshot yet. Refresh from the Configuration Service, about every 10 seconds, is Milestone 6. Until a snapshot is loaded, `/api/**` returns `503` and Redis is not called. Paths outside `/api/**` return `404`.
 
 ### Maven modules
 
 | Module | Depends on | Must not depend on |
 |---|---|---|
 | `snapshot-api` | `jackson-annotations` (JSON field order only) | Spring Web, JPA, Redis |
-| `rate-limiter-core` | `spring-data-redis` and Lettuce (optional, so they are not forced onto the gateway) | HTTP, MVC, JPA, `config-service` |
+| `rate-limiter-core` | `spring-data-redis` and Lettuce (optional). The gateway declares both directly | HTTP, MVC, JPA, `config-service` |
 | `config-service` | `snapshot-api` | `rate-limiter-core` |
 | `gateway` | `snapshot-api`, `rate-limiter-core` | PostgreSQL / JPA |
 | `demo-service` | — | Limiter and config modules |
@@ -104,7 +104,7 @@ The gateway will **not** query PostgreSQL per request. It will refresh a snapsho
 
 | Technology | Why we use it |
 |---|---|
-| **Java 21** | Language you already know; virtual threads later for blocking Redis calls |
+| **Java 21** | Language you already know; virtual threads are enabled on the gateway |
 | **Maven multi-module** | One repo, one version, clear module boundaries |
 | **Spring Boot 3.5.16** | Standard way to build production Java services |
 | **Spring Cloud 2025.0.3** | Official release train for Boot 3.5.x ([compatibility table](https://spring.io/projects/spring-cloud)) |
@@ -124,17 +124,17 @@ The gateway will **not** query PostgreSQL per request. It will refresh a snapsho
 
 All of the following are **planned** unless marked implemented.
 
-- Token Bucket rate limiting with lazy refill — **implemented in `rate-limiter-core` (Milestone 3)**. Gateway enforcement is Milestone 5
+- Token Bucket rate limiting with lazy refill — **implemented in `rate-limiter-core` (Milestone 3) and enforced by the gateway (Milestone 5)**
 - Atomic Redis Lua (`EVALSHA`, write on allow only) — **implemented in `rate-limiter-core` (Milestone 3)**
 - Two gateway instances sharing Redis — *planned* (Milestone 10)
-- API-key authentication (`X-API-Key`, SHA-256 stored) — *planned*
+- API-key authentication (`X-API-Key`, SHA-256 stored) — **implemented on the gateway (Milestone 5)**. Admin authentication is still Milestone 7
 - Plans and policies in PostgreSQL — **implemented (Milestone 1)**
 - Admin API for plans, policies, clients, and API keys — **implemented (Milestone 1)**
 - Configuration snapshots + `ETag` / `304` — **implemented (Milestone 2)**. Gateway polling is still planned (Milestone 6)
 - Admin dashboard — *planned*
 - Best-effort metrics flushed to Redis — *planned*
 - Maven multi-module + Compose infra — **implemented (Milestone 0)**
-- In-memory demo orders API — **implemented (Milestone 4)**. Gateway forwarding is Milestone 5
+- In-memory demo orders API — **implemented (Milestone 4)**. Gateway forwarding is implemented (Milestone 5)
 
 ---
 
@@ -146,9 +146,7 @@ Token Bucket, lazy refill. The production math is only in `rate-limiter-core/src
 - On a request, the script uses Redis `TIME`, refills `min(capacity, tokens + elapsed × rate)`, and consumes one token if available. The first request starts from a full bucket.
 - Redis executes the script atomically (single-threaded), which prevents two gateways from over-admitting.
 - Denied requests do not write and do not refresh the TTL. Idle keys expire after the time to refill from empty to full, plus 1 second.
-- The script returns integers: allowed, remaining, retry-after milliseconds, and reset milliseconds. A Redis outage returns `UNAVAILABLE` from the library. Mapping that to HTTP fail-open is the gateway’s job (Milestone 5).
-
-The gateway does not call this library yet.
+- The script returns integers: allowed, remaining, retry-after milliseconds, and reset milliseconds. A Redis outage returns `UNAVAILABLE` from the library. After a valid active key and a matching policy, the gateway forwards that request and adds no rate-limit headers. A denied request is `429` and is not forwarded.
 
 ---
 
@@ -183,7 +181,7 @@ Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`,
 
 The snapshot body is configuration only. There is no `generatedAt`. `plans` lists each plan id and code with its enabled policies (`policyId`, `pathPattern`, `httpMethod`, `capacity`, `refillTokens`, `refillPeriodSeconds`). `apiKeys` lists non-revoked keys, including keys of suspended clients, as `keyHash`, `clientId`, `planId`, and `clientStatus`. The `ETag` is a strong quoted SHA-256 of those exact response bytes. Send it back as `If-None-Match` to receive `304` with an empty body when nothing changed.
 
-`demo-service` on port **8082** serves an in-memory orders API. It does not use PostgreSQL, Redis, or the Configuration Service, and Docker Compose does not run it. Orders disappear when the process stops. The gateway does not call this service yet.
+`demo-service` on port **8082** serves an in-memory orders API. It does not use PostgreSQL, Redis, or the Configuration Service, and Docker Compose does not run it. Orders disappear when the process stops. The gateway forwards `/api/**` to this service after the API-key and rate-limit checks.
 
 | Method and path | Success |
 |---|---|
@@ -199,15 +197,34 @@ A valid `X-Request-Id` UUID is kept and echoed. Any other value is replaced with
 
 Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`, `NOT_FOUND`, `INTERNAL_ERROR`), plus `requestId`. Validation failures also include `errors`.
 
+`gateway` on port **8080** checks `X-API-Key` and forwards `/api/**` to `DEMO_BASE_URL` (default `http://localhost:8082`). Redis is `REDIS_HOST`, `REDIS_PORT`, and `REDIS_PASSWORD` (default `localhost:6379`, no password). Virtual threads are enabled. The gateway does not load a snapshot from the Configuration Service yet, so a live process returns `503` `SERVICE_UNAVAILABLE` with `Retry-After: 1` for `/api/**` and does not call Redis.
+
+Once a snapshot is present, the gateway uses one snapshot read per request:
+
+| Result | HTTP | `code` |
+|---|---|---|
+| Missing, unknown, or revoked key | `401`, `WWW-Authenticate: ApiKey` | `UNAUTHORIZED` |
+| Client is not `ACTIVE` | `403` | `CLIENT_SUSPENDED` |
+| No matching policy | `500` | `INTERNAL_ERROR` |
+| Token denied | `429` | `RATE_LIMIT_EXCEEDED` |
+| No snapshot loaded | `503`, `Retry-After: 1` | `SERVICE_UNAVAILABLE` |
+| Backend cannot be reached | `502` | `BAD_GATEWAY` |
+| Backend read times out | `504` | `GATEWAY_TIMEOUT` |
+| Path is outside `/api/**` | `404` | `NOT_FOUND` |
+
+`401` uses one body for a missing, unknown, or revoked key. Redis is not called for `401`, `403`, `404`, or a missing snapshot. A Redis outage after those checks forwards the request and adds no `X-RateLimit-*` headers. An allowed or denied response sets `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`. `Retry-After` is added only on `429`. Before forwarding, the gateway removes `X-API-Key` and any client-supplied `X-Client-Id`, then sets `X-Client-Id` to the snapshot client id. A UUID `X-Request-Id` is kept. Any other value is replaced with a new UUID and is not logged.
+
+Redis keeps the Milestone 3 timeouts: 100 ms command and 500 ms connect. Backend HTTP connect timeout is 2 seconds and read timeout is 10 seconds. A backend failure does not refund the token.
+
 | Application | Default local port | Endpoints |
 |---|---|---|
-| `gateway` | 8080 | None implemented |
+| `gateway` | 8080 | `/api/**` after API-key and rate-limit checks. `503` until a snapshot is loaded |
 | `config-service` | 8081 | Admin API and `GET /internal/v1/snapshot` |
 | `demo-service` | 8082 | `GET` and `POST /api/orders` |
 
 ### Planned (do not call these yet)
 
-- Gateway public traffic: `/api/**` with `X-API-Key`
+- Gateway snapshot polling and readiness (Milestone 6)
 
 ---
 
@@ -331,11 +348,19 @@ Add `-v` only if you also want to delete the Postgres volume.
 ./mvnw test
 ```
 
-`./mvnw verify` runs Testcontainers integration tests (`*IT`). Docker must be running. `./mvnw test` does not start containers.
+What `./mvnw test` and `./mvnw verify` run is described in [Testing](#testing).
 
 ### Run a Spring Boot app from the IDE (optional)
 
-Start infra with the override first. `config-service` connects to `localhost:5432` and applies Flyway on startup. `gateway` and `demo-service` do not use Postgres or Redis. Override the database password with `POSTGRES_PASSWORD` when `.env` is not `change-me`.
+Start infra with the override first. `config-service` connects to `localhost:5432` and applies Flyway on startup. `gateway` connects to Redis and does not use Postgres. `demo-service` uses neither. Override the database password with `POSTGRES_PASSWORD` when `.env` is not `change-me`.
+
+### Run the gateway
+
+Redis should be reachable to enforce rate limits. Start `demo-service` as well when a forwarded call should reach the orders API. The gateway does not load a snapshot yet, so `/api/**` returns `503` until Milestone 6.
+
+```bash
+./mvnw -pl gateway spring-boot:run
+```
 
 ### Run the demo service
 
@@ -360,26 +385,22 @@ curl -i http://localhost:8082/api/orders
 
 ### Current tests
 
-`./mvnw test` runs unit tests, the demo web slice, and the gateway and demo context tests. It does not need Docker.
+`./mvnw test` runs the unit tests in the table below and does not need Docker. `./mvnw verify` runs those unit tests and the integration tests. Docker must be running. `./mvnw -pl gateway test` needs `-am` until the sibling SNAPSHOT modules are installed.
 
-`./mvnw verify` also runs Testcontainers integration tests: `rate-limiter-core` `TokenBucketIT` on Redis 7, and `config-service` `AdminApiIT` and `SnapshotApiIT` on PostgreSQL 16. `demo-service` has no `*IT` tests.
+Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. This table is the latest `./mvnw verify` on 2026-12-19 (Java 21.0.13.0.3): **BUILD SUCCESS**.
 
-Verified on 2026-11-05 (Java 21.0.13.0.3, Maven 3.10.0):
-
-| Module | `./mvnw test` | `./mvnw verify` extra |
+| Module | Unit tests | Integration tests |
 |---|---|---|
-| snapshot-api | 0 | none |
-| rate-limiter-core | 10 unit tests | 12 integration tests, Redis 7 |
-| config-service | 15 unit tests | 14 integration tests, PostgreSQL 16 |
-| gateway | 1 context test | none |
-| demo-service | 17 tests (6 unit, 6 web slice, 5 context) | none |
+| snapshot-api | 0 | 0 |
+| rate-limiter-core | 10 | 12 |
+| config-service | 15 | 14 |
+| gateway | 23 | 7 |
+| demo-service | 17 | 0 |
 
-`./mvnw test` and `./mvnw verify`: **BUILD SUCCESS**. demo-service adds 17 tests and no containers. `rate-limiter-core` verify adds 12 Redis 7 tests, including the concurrent bucket test. config-service verify adds 14 PostgreSQL 16 tests: 7 admin tests and 7 snapshot tests. Details are in [PROJECT_PLAN.md](PROJECT_PLAN.md).
+The five additional Milestone 5 scenarios are under Milestone 5 in [PROJECT_PLAN.md](PROJECT_PLAN.md).
 
 ### Future strategy (approved)
 
-- **Surefire / `mvn test`:** unit tests (matching, validation). No Docker.
-- **Failsafe / `mvn verify`:** Testcontainers Redis 7 and PostgreSQL 16 (`*IT`).
 - **Lua is the only production Token Bucket math.** Concurrent `CountDownLatch` tests against real Redis.
 - **Compose smoke suite** and **k6** under `load-tests/` in later milestones.
 - Two-gateway over-admission test is required before claiming “distributed” (Milestone 10).

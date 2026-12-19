@@ -212,18 +212,30 @@ Frozen architecture pack: Sections 1–10 (approved). This file tracks implement
 
 **Implementation tasks**
 
-- [ ] Virtual threads; shared Lettuce and HTTP clients
-- [ ] Filters: request id → API key → policy match → `tryConsume` → forward
-- [ ] Approved status codes and rate-limit headers
-- [ ] Fail-open only after snapshot auth/status checks
+- [x] Virtual threads; shared Lettuce and HTTP clients
+- [x] Filters: request id → API key → policy match → `tryConsume` → forward
+- [x] Approved status codes and rate-limit headers
+- [x] Fail-open only after snapshot auth/status checks
 
 **Required tests**
 
-- [ ] Redis + MockWebServer/WireMock: 401/403/429/200, header hygiene, Redis down + invalid key still 401
+- [x] Redis + MockWebServer: 401/403/429/200, header hygiene, Redis down + invalid key still 401
 
 **Completion criteria.** Happy path and fail-open-with-auth work on one instance.
 
 **Interview checkpoints.** One Redis RTT on the hot path; Remaining vs Reset vs Retry-After.
+
+**Verification notes (2026-12-19)**
+
+`./mvnw -pl gateway -am test`, `./mvnw -pl gateway -am verify`, and `./mvnw verify`: **BUILD SUCCESS**. `-am` is required because the sibling SNAPSHOT modules are not installed in the local repository. Counts are in the Testing table in [README.md](README.md). config-service, snapshot-api, rate-limiter-core, and demo-service were not changed. The gateway does not poll the snapshot, expose readiness, or authenticate the admin API. A process started without a loaded snapshot returns `503` for `/api/**`.
+
+Five additional test scenarios:
+
+- A second `tryConsume` after a thrown `connect()` retries the connection (`SharedRateLimiterTest.aFailedConnectIsRetriedOnTheNextConsume`).
+- Two overlapping consumes share one `connect()` (`SharedRateLimiterTest.overlappingConsumesShareOneConnect`).
+- An authenticated plan with no matching policy returns `500` and does not call Redis (`GatewayRequestPathIT.noMatchingPolicyReturnsInternalErrorWithoutRedis`).
+- `IllegalArgumentException` and `IllegalStateException` from `tryConsume` return `500` and do not forward (`GatewayLimiterFailureTest.limiterContractViolationsReturnInternalErrorWithoutForwarding`).
+- A backend read timeout returns `504` after one consume, and the next request is `429` (`GatewayBackendTimeoutIT.backendResponseTimeoutReturnsGatewayTimeoutWithoutAnotherConsume`).
 
 ---
 
