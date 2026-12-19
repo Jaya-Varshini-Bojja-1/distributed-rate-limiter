@@ -16,5 +16,20 @@ spring:
   flyway:
     enabled: true
 
+admin:
+  username: ${ADMIN_USERNAME}
+  password-bcrypt: ${ADMIN_PASSWORD_BCRYPT}
+
+internal:
+  token: ${INTERNAL_TOKEN}
+
 server:
   port: 8081
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        same-site: lax
+        secure: false
+        name: JSESSIONID
+        path: /

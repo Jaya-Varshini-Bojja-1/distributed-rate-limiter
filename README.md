@@ -2,7 +2,7 @@
 
 A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce per-client API rate limits across multiple gateway instances using a **Token Bucket** stored in Redis and evaluated atomically with a Lua script.
 
-**Current status:** Milestone 6 — snapshot refresh, validation, and readiness. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The dashboard and deployment are **planned, not implemented**. The admin API and snapshot endpoint have no authentication yet (Milestone 7).
+**Current status:** Milestone 7 — admin and internal API security. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds and sends `X-Internal-Token`. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The admin API requires a session and CSRF. The dashboard and deployment are **planned, not implemented**.
 
 | Area | Status |
 |---|---|
@@ -10,12 +10,13 @@ A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce 
 | Spring Boot entry points | Implemented |
 | PostgreSQL 16 + Redis 7 via Docker Compose | Implemented and verified (see Testing) |
 | Plans, clients, API keys, and policies in PostgreSQL | Implemented (Milestone 1) |
-| Admin API on `config-service` | Implemented (Milestone 1). Open locally; do not expose it publicly |
-| `GET /internal/v1/snapshot` and ETag | Implemented (Milestone 2). Open locally; internal token is Milestone 7 |
+| Admin API on `config-service` | Implemented (Milestone 1) and protected by a session and CSRF (Milestone 7). Do not expose it publicly |
+| `GET /internal/v1/snapshot` and ETag | Implemented (Milestone 2). Requires `X-Internal-Token` (Milestone 7) |
 | Token Bucket / Redis Lua | Implemented in `rate-limiter-core` (Milestone 3) and enforced by the gateway (Milestone 5) |
 | Demo service orders API | Implemented (Milestone 4). In memory on port 8082. Not in Compose. The gateway forwards `/api/**` to it |
 | Gateway request path, snapshot refresh, and readiness | Implemented (Milestones 5–6) |
-| Security, dashboard, metrics, two-gateway load test, EC2 | Planned (Milestones 7–11) |
+| Admin session, CSRF, and internal snapshot token | Implemented (Milestone 7) |
+| Dashboard, metrics, two-gateway load test, EC2 | Planned (Milestones 8–11) |
 
 ---
 
@@ -47,7 +48,7 @@ API clients will send requests through an API gateway with an `X-API-Key` header
 
 ## Architecture
 
-**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, and the gateway request path with snapshot refresh. PostgreSQL and Redis stay on a private Docker network. The gateway polls the Configuration Service, validates the whole snapshot before replacing it, and forwards `/api/**` after an API-key and Token Bucket check.
+**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, and the gateway request path with snapshot refresh. The admin API requires a session and CSRF. The snapshot endpoint requires `X-Internal-Token`. PostgreSQL and Redis stay on a private Docker network. The gateway polls the Configuration Service, validates the whole snapshot before replacing it, and forwards `/api/**` after an API-key and Token Bucket check.
 
 **Planned runtime:**
 
@@ -127,9 +128,10 @@ All of the following are **planned** unless marked implemented.
 - Token Bucket rate limiting with lazy refill — **implemented in `rate-limiter-core` (Milestone 3) and enforced by the gateway (Milestone 5)**
 - Atomic Redis Lua (`EVALSHA`, write on allow only) — **implemented in `rate-limiter-core` (Milestone 3)**
 - Two gateway instances sharing Redis — *planned* (Milestone 10)
-- API-key authentication (`X-API-Key`, SHA-256 stored) — **implemented on the gateway (Milestone 5)**. Admin authentication is still Milestone 7
+- API-key authentication (`X-API-Key`, SHA-256 stored) — **implemented on the gateway (Milestone 5)**
+- Admin session login, CSRF, and `X-Internal-Token` — **implemented (Milestone 7)**
 - Plans and policies in PostgreSQL — **implemented (Milestone 1)**
-- Admin API for plans, policies, clients, and API keys — **implemented (Milestone 1)**
+- Admin API for plans, policies, clients, and API keys — **implemented (Milestone 1)** and protected (Milestone 7)
 - Configuration snapshots + `ETag` / `304` — **implemented (Milestone 2)**. Gateway polling, validation, and readiness are implemented (Milestone 6)
 - Admin dashboard — *planned*
 - Best-effort metrics flushed to Redis — *planned*
@@ -154,7 +156,9 @@ Token Bucket, lazy refill. The production math is only in `rate-limiter-core/src
 
 ### Implemented
 
-`config-service` on port **8081** serves the admin API and `GET /internal/v1/snapshot`. Neither is authenticated yet. Run the service only on localhost, with Postgres already up.
+`config-service` on port **8081** serves the admin API and `GET /internal/v1/snapshot`. Run the service only on localhost, with Postgres already up. Admin calls need a session. Snapshot calls need `X-Internal-Token`.
+
+`GET /login` returns `204` and sets a readable `XSRF-TOKEN` cookie. `POST /login` is `application/x-www-form-urlencoded` with fields `username` and `password`, and it sends that cookie value in `X-XSRF-TOKEN`. Success is `204` and sets `JSESSIONID` as `HttpOnly` and `SameSite=Lax`. The login response replaces `XSRF-TOKEN`; the next state-changing request uses the new cookie value. `POST /logout` requires the session and the same header and returns `204`. A missing or invalid internal token is the same `401`. A safe admin request without a session returns `401`. A state-changing admin request without a valid CSRF token returns `403`. A state-changing admin request with a valid CSRF token but no session returns `401`.
 
 | Method and path | Success |
 |---|---|
@@ -175,9 +179,12 @@ Token Bucket, lazy refill. The production math is only in `rate-limiter-core/src
 | `GET /api/v1/admin/clients/{clientId}/api-keys` | `200`. Prefix and dates only |
 | `POST /api/v1/admin/clients/{clientId}/api-keys` | `201`, raw key once, `Cache-Control: no-store` |
 | `POST /api/v1/admin/clients/{clientId}/api-keys/{keyId}/revoke` | `200`. Safe to call again |
-| `GET /internal/v1/snapshot` | `200` and `ETag`, or `304` when `If-None-Match` matches |
+| `GET /login` | `204` and an `XSRF-TOKEN` cookie |
+| `POST /login` | `204` and a session cookie, or `401` |
+| `POST /logout` | `204` |
+| `GET /internal/v1/snapshot` | `200` and `ETag`, or `304` when `If-None-Match` matches. Requires `X-Internal-Token` |
 
-Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`, `NOT_FOUND`, `DUPLICATE`, `PLAN_IN_USE`, `DEFAULT_POLICY_PROTECTED`, `POLICY_VERSION_CONFLICT`, `CLIENT_SUSPENDED`, `INTERNAL_ERROR`). If PostgreSQL cannot be reached, the snapshot endpoint returns `503` with `INTERNAL_ERROR`.
+Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`, `NOT_FOUND`, `DUPLICATE`, `PLAN_IN_USE`, `DEFAULT_POLICY_PROTECTED`, `POLICY_VERSION_CONFLICT`, `CLIENT_SUSPENDED`, `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL_ERROR`). Security failures include `requestId`, which matches `X-Request-Id`. If PostgreSQL cannot be reached, the snapshot endpoint returns `503` with `INTERNAL_ERROR`.
 
 The snapshot body is configuration only. There is no `generatedAt`. `plans` lists each plan id and code with its enabled policies (`policyId`, `pathPattern`, `httpMethod`, `capacity`, `refillTokens`, `refillPeriodSeconds`). `apiKeys` lists non-revoked keys, including keys of suspended clients, as `keyHash`, `clientId`, `planId`, and `clientStatus`. The `ETag` is a strong quoted SHA-256 of those exact response bytes. Send it back as `If-None-Match` to receive `304` with an empty body when nothing changed.
 
@@ -197,7 +204,7 @@ A valid `X-Request-Id` UUID is kept and echoed. Any other value is replaced with
 
 Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`, `NOT_FOUND`, `INTERNAL_ERROR`), plus `requestId`. Validation failures also include `errors`.
 
-`gateway` on port **8080** checks `X-API-Key` and forwards `/api/**` to `DEMO_BASE_URL` (default `http://localhost:8082`). Redis is `REDIS_HOST`, `REDIS_PORT`, and `REDIS_PASSWORD` (default `localhost:6379`, no password). The snapshot is loaded from `CONFIG_BASE_URL` (default `http://localhost:8081`). Virtual threads are enabled. The gateway polls `GET /internal/v1/snapshot` and does not send `X-Internal-Token`. The first poll runs at startup. Further polls before the first accepted snapshot use exponential backoff from 1 second, capped at 30 seconds, with ±20% jitter. After the first success, the delay is 10 seconds ± 2 seconds, including after later failures. Connect timeout is 2 seconds and read timeout is 5 seconds. A `200` is parsed and validated as a whole before it replaces the snapshot. A missing or blank `ETag` on that `200` clears the stored tag. A `304` updates the success time only. Any other status, a timeout, malformed JSON, or a snapshot that fails validation leaves the view, the stored `ETag`, and the success time unchanged. A snapshot that stays unsuccessful for 5 minutes logs one stale warning; the next successful `200` or `304` allows that warning again. Before the first valid snapshot, `/api/**` returns `503` `SERVICE_UNAVAILABLE` with `Retry-After: 1` and does not call Redis. `/actuator/health/readiness` is `DOWN` in that state and `UP` once a snapshot is loaded, even when Redis is down. `/actuator/health/liveness` stays `UP`. An old snapshot does not by itself return `503`.
+`gateway` on port **8080** checks `X-API-Key` and forwards `/api/**` to `DEMO_BASE_URL` (default `http://localhost:8082`). Redis is `REDIS_HOST`, `REDIS_PORT`, and `REDIS_PASSWORD` (default `localhost:6379`, no password). The snapshot is loaded from `CONFIG_BASE_URL` (default `http://localhost:8081`). Virtual threads are enabled. The gateway polls `GET /internal/v1/snapshot` and sends `X-Internal-Token` from `INTERNAL_TOKEN`. If polling is enabled and that token is blank, the gateway fails at startup. The first poll runs at startup. Further polls before the first accepted snapshot use exponential backoff from 1 second, capped at 30 seconds, with ±20% jitter. After the first success, the delay is 10 seconds ± 2 seconds, including after later failures. Connect timeout is 2 seconds and read timeout is 5 seconds. A `200` is parsed and validated as a whole before it replaces the snapshot. A missing or blank `ETag` on that `200` clears the stored tag. A `304` updates the success time only. Any other status, a timeout, malformed JSON, or a snapshot that fails validation leaves the view, the stored `ETag`, and the success time unchanged. A snapshot that stays unsuccessful for 5 minutes logs one stale warning; the next successful `200` or `304` allows that warning again. Before the first valid snapshot, `/api/**` returns `503` `SERVICE_UNAVAILABLE` with `Retry-After: 1` and does not call Redis. `/actuator/health/readiness` is `DOWN` in that state and `UP` once a snapshot is loaded, even when Redis is down. `/actuator/health/liveness` stays `UP`. An old snapshot does not by itself return `503`.
 
 Once a snapshot is present, the gateway uses one snapshot read per request:
 
@@ -251,16 +258,16 @@ The default policy can be edited. The database rejects disabling it. The service
 
 Copy `.env.example` to `.env` and change the passwords.
 
-| Variable | Purpose | Used in Milestone 0 |
+| Variable | Purpose | Used now |
 |---|---|---|
 | `POSTGRES_DB` | Database name | Yes |
 | `POSTGRES_USER` | Database user | Yes |
 | `POSTGRES_PASSWORD` | Database password | Yes |
 | `REDIS_PASSWORD` | Redis `requirepass` | Yes |
 | `REDIS_MAXMEMORY` | Redis memory cap (default `256mb`) | Yes |
-| `INTERNAL_TOKEN` | Gateway ↔ config-service shared secret | Future |
-| `ADMIN_USERNAME` | Dashboard admin | Future |
-| `ADMIN_PASSWORD_BCRYPT` | Bcrypt hash of admin password | Future |
+| `INTERNAL_TOKEN` | Gateway and config-service shared secret | Yes |
+| `ADMIN_USERNAME` | Admin session username | Yes |
+| `ADMIN_PASSWORD_BCRYPT` | Bcrypt hash of the admin password | Yes |
 | `GATEWAY_INSTANCE_ID` | Distinguishes `gw-1` / `gw-2` | Future |
 
 Never commit `.env`. Compose interpolates variables from `--env-file`; it does not hardcode secrets.
@@ -283,8 +290,10 @@ If `java` is not on your `PATH`, set `JAVA_HOME` to a JDK 21 installation.
 
 ```bash
 cp .env.example .env
-# Edit POSTGRES_PASSWORD and REDIS_PASSWORD in .env
+# Edit the local placeholders. Keep ADMIN_PASSWORD_BCRYPT single-quoted.
 ```
+
+The example admin hash is only the bcrypt hash of the local placeholder password `change-me`. Replace the username, hash, and internal token before any shared or deployed use. Do not put those values in Compose interpolation: a bcrypt hash contains `$`.
 
 ---
 
@@ -348,11 +357,25 @@ What `./mvnw test` and `./mvnw verify` run is described in [Testing](#testing).
 
 ### Run a Spring Boot app from the IDE (optional)
 
-Start infra with the override first. `config-service` connects to `localhost:5432` and applies Flyway on startup. `gateway` connects to Redis and does not use Postgres. `demo-service` uses neither. Override the database password with `POSTGRES_PASSWORD` when `.env` is not `change-me`.
+Start infra with the override first. `config-service` connects to `localhost:5432` and applies Flyway on startup. `gateway` connects to Redis and does not use Postgres. `demo-service` uses neither. Load the same `.env` into the process environment. The bcrypt hash must stay quoted so the shell does not expand `$`.
+
+```bash
+set -a
+source .env
+set +a
+```
+
+### Run the configuration service
+
+Postgres must already be up. The process listens on `http://localhost:8081` and requires `ADMIN_USERNAME`, `ADMIN_PASSWORD_BCRYPT`, and `INTERNAL_TOKEN`.
+
+```bash
+./mvnw -pl config-service spring-boot:run
+```
 
 ### Run the gateway
 
-Start `config-service` so the gateway can load a snapshot. Redis should be reachable to enforce rate limits. Start `demo-service` as well when a forwarded call should reach the orders API. Until the first snapshot arrives, `/api/**` returns `503`.
+Start `config-service` so the gateway can load a snapshot. Redis should be reachable to enforce rate limits. Start `demo-service` as well when a forwarded call should reach the orders API. The gateway and config-service must use the same `INTERNAL_TOKEN`. Until the first snapshot arrives, `/api/**` returns `503`.
 
 ```bash
 ./mvnw -pl gateway spring-boot:run
@@ -381,16 +404,16 @@ curl -i http://localhost:8082/api/orders
 
 ### Current tests
 
-`./mvnw test` runs the unit tests in the table below and does not need Docker. `./mvnw verify` runs those unit tests and the integration tests. Docker must be running. `./mvnw -pl gateway test` needs `-am` until the sibling SNAPSHOT modules are installed.
+`./mvnw test` runs the unit tests in the table below and does not need Docker. `./mvnw verify` runs those unit tests and the integration tests. Docker must be running. `./mvnw -pl config-service test` and `./mvnw -pl gateway test` need `-am` until the sibling SNAPSHOT modules are installed.
 
-Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. This table is the latest `./mvnw verify` on 2026-12-19 (Java 21.0.13.0.3): **BUILD SUCCESS**.
+Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. The full `./mvnw verify` on 2026-12-19 (Java 21.0.13.0.3) finished with **BUILD SUCCESS**. Every row except config-service is from that run. The config-service row is the later `./mvnw -pl config-service -am verify`: 18 unit tests and 25 integration tests. The earlier full verify had 24 config-service integration tests, before `stateChangeWithValidCsrfAndNoSessionIsUnauthorized`.
 
 | Module | Unit tests | Integration tests |
 |---|---|---|
 | snapshot-api | 0 | 0 |
 | rate-limiter-core | 10 | 12 |
-| config-service | 15 | 14 |
-| gateway | 42 | 7 |
+| config-service | 18 | 25 |
+| gateway | 44 | 7 |
 | demo-service | 17 | 0 |
 
 The five additional Milestone 5 scenarios are under Milestone 5 in [PROJECT_PLAN.md](PROJECT_PLAN.md). The Milestone 6 refresh, validation, and readiness scenarios are under Milestone 6.

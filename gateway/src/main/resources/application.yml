@@ -25,6 +25,7 @@ gateway:
     password: ${REDIS_PASSWORD:}
   demo-base-url: ${DEMO_BASE_URL:http://localhost:8082}
   config-base-url: ${CONFIG_BASE_URL:http://localhost:8081}
+  internal-token: ${INTERNAL_TOKEN:}
   http:
     connect-timeout: 2s
     response-timeout: 10s

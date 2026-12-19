@@ -20,6 +20,9 @@ import com.ratelimiter.snapshot.ConfigurationSnapshot;
 
 import jakarta.persistence.EntityManager;
 
+import com.ratelimiter.config.support.SessionClient;
+
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -28,8 +31,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -52,8 +53,16 @@ class SnapshotApiIT {
     @Autowired
     private TestRestTemplate rest;
 
+    private SessionClient session;
+
     @Autowired
     private SnapshotService snapshotService;
+
+    @BeforeEach
+    void login() {
+        session = new SessionClient(rest);
+        session.loginAsAdmin();
+    }
 
     @Autowired
     private EntityManager entityManager;
@@ -315,11 +324,7 @@ class SnapshotApiIT {
     }
 
     private ResponseEntity<byte[]> getSnapshot(String ifNoneMatch) {
-        HttpHeaders headers = new HttpHeaders();
-        if (ifNoneMatch != null) {
-            headers.set(HttpHeaders.IF_NONE_MATCH, ifNoneMatch);
-        }
-        return rest.exchange("/internal/v1/snapshot", HttpMethod.GET, new HttpEntity<>(headers), byte[].class);
+        return session.snapshot(ifNoneMatch, SessionClient.INTERNAL_TOKEN, false);
     }
 
     private JsonNode get(String path) {
@@ -333,14 +338,6 @@ class SnapshotApiIT {
     }
 
     private ResponseEntity<JsonNode> exchange(HttpMethod method, String path, String json) {
-        HttpHeaders headers = new HttpHeaders();
-        HttpEntity<String> entity;
-        if (json == null) {
-            entity = new HttpEntity<>(headers);
-        } else {
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            entity = new HttpEntity<>(json, headers);
-        }
-        return rest.exchange(path, method, entity, JsonNode.class);
+        return session.exchange(method, path, json, JsonNode.class);
     }
 }

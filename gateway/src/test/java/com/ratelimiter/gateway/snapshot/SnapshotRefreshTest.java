@@ -1,8 +1,10 @@
 package com.ratelimiter.gateway.snapshot;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ratelimiter.gateway.config.GatewayProperties;
 import com.ratelimiter.snapshot.ApiKeySnapshot;
 import com.ratelimiter.snapshot.ConfigurationSnapshot;
 import com.ratelimiter.snapshot.PlanSnapshot;
@@ -36,6 +39,7 @@ class SnapshotRefreshTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String ETAG = "\"abc\"";
+    private static final String TOKEN = "test-internal-token";
     private static final Duration STALE_AFTER = Duration.ofMinutes(5);
 
     private MockWebServer server;
@@ -51,7 +55,7 @@ class SnapshotRefreshTest {
         server.start();
         holder = new SnapshotHolder();
         clock = new MutableClock(Instant.parse("2026-12-19T00:00:00Z"));
-        client = new SnapshotClient(server.url("/").toString(), Duration.ofSeconds(1), Duration.ofMillis(200));
+        client = new SnapshotClient(server.url("/").toString(), Duration.ofSeconds(1), Duration.ofMillis(200), TOKEN);
         refresher = new SnapshotRefresher(client, holder, JSON, clock, STALE_AFTER);
         logs = new ListAppender<>();
         logs.start();
@@ -75,7 +79,8 @@ class SnapshotRefreshTest {
         assertEquals(20, published.match(1, "GET", "/api/orders").orElseThrow().capacity());
         assertEquals(ETAG, holder.etag());
         assertEquals(clock.instant(), holder.lastSuccessfulRefreshAt());
-        assertNull(server.takeRequest().getHeader("If-None-Match"));
+        RecordedRequest first = takeSnapshotRequest();
+        assertNull(first.getHeader("If-None-Match"));
 
         clock.advance(Duration.ofSeconds(10));
         assertTrue(refresher.refreshOnce());
@@ -83,7 +88,7 @@ class SnapshotRefreshTest {
         assertSame(published, holder.read());
         assertEquals(ETAG, holder.etag());
         assertEquals(clock.instant(), holder.lastSuccessfulRefreshAt());
-        RecordedRequest conditional = server.takeRequest();
+        RecordedRequest conditional = takeSnapshotRequest();
         assertEquals(ETAG, conditional.getHeader("If-None-Match"));
         assertEquals(0, staleWarnings());
     }
@@ -95,17 +100,17 @@ class SnapshotRefreshTest {
         server.enqueue(json(200, ETAG, snapshot(22)));
 
         assertTrue(refresher.refreshOnce());
-        assertNull(server.takeRequest().getHeader("If-None-Match"));
+        assertNull(takeSnapshotRequest().getHeader("If-None-Match"));
         clock.advance(Duration.ofSeconds(1));
         assertTrue(refresher.refreshOnce());
 
         assertNull(holder.etag());
         assertEquals(21, holder.read().match(1, "GET", "/api/orders").orElseThrow().capacity());
         assertEquals(clock.instant(), holder.lastSuccessfulRefreshAt());
-        assertEquals(ETAG, server.takeRequest().getHeader("If-None-Match"));
+        assertEquals(ETAG, takeSnapshotRequest().getHeader("If-None-Match"));
 
         assertTrue(refresher.refreshOnce());
-        assertNull(server.takeRequest().getHeader("If-None-Match"));
+        assertNull(takeSnapshotRequest().getHeader("If-None-Match"));
     }
 
     @Test
@@ -196,6 +201,51 @@ class SnapshotRefreshTest {
         server.enqueue(new MockResponse().setResponseCode(503));
         refresher.refreshOnce();
         assertEquals(3, staleWarnings());
+    }
+
+    @Test
+    void anUnauthorizedSnapshotLeavesTheHolderUntouchedAndIsNotLogged() throws Exception {
+        server.enqueue(json(200, ETAG, snapshot(20)));
+        assertTrue(refresher.refreshOnce());
+        takeSnapshotRequest();
+        SnapshotView published = holder.read();
+        Instant refreshedAt = holder.lastSuccessfulRefreshAt();
+
+        server.enqueue(new MockResponse().setResponseCode(401));
+        clock.advance(Duration.ofSeconds(1));
+        assertFalse(refresher.refreshOnce());
+        takeSnapshotRequest();
+
+        assertSame(published, holder.read());
+        assertEquals(ETAG, holder.etag());
+        assertEquals(refreshedAt, holder.lastSuccessfulRefreshAt());
+        assertTrue(logs.list.stream().noneMatch(event -> event.getFormattedMessage().contains(TOKEN)));
+    }
+
+    @Test
+    void pollingWithoutAnInternalTokenFailsStartup() {
+        GatewayProperties enabled = new GatewayProperties(null, null, null, "http://localhost:8081", null, null);
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> new SnapshotRefreshScheduler(
+                enabled, new SnapshotHolder(), JSON, Clock.systemUTC()));
+        assertEquals("INTERNAL_TOKEN is required", failure.getMessage());
+
+        GatewayProperties disabled = new GatewayProperties(
+                null,
+                null,
+                null,
+                "http://localhost:8081",
+                new GatewayProperties.Snapshot(false, null, null, null, null, null, null, null),
+                null);
+        SnapshotRefreshScheduler scheduler = new SnapshotRefreshScheduler(
+                disabled, new SnapshotHolder(), JSON, Clock.systemUTC());
+        scheduler.destroy();
+    }
+
+    private RecordedRequest takeSnapshotRequest() throws InterruptedException {
+        RecordedRequest request = server.takeRequest();
+        assertEquals(TOKEN, request.getHeader(SnapshotClient.INTERNAL_TOKEN_HEADER));
+        assertFalse(logs.list.stream().anyMatch(event -> event.getFormattedMessage().contains(TOKEN)));
+        return request;
     }
 
     private long staleWarnings() {

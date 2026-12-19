@@ -5,7 +5,13 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties(prefix = "gateway")
-public record GatewayProperties(Redis redis, String demoBaseUrl, Http http, String configBaseUrl, Snapshot snapshot) {
+public record GatewayProperties(
+        Redis redis,
+        String demoBaseUrl,
+        Http http,
+        String configBaseUrl,
+        Snapshot snapshot,
+        String internalToken) {
 
     public GatewayProperties {
         if (redis == null) {
@@ -22,6 +28,9 @@ public record GatewayProperties(Redis redis, String demoBaseUrl, Http http, Stri
         }
         if (snapshot == null) {
             snapshot = new Snapshot(true, null, null, null, null, null, null, null);
+        }
+        if (internalToken != null && internalToken.isBlank()) {
+            internalToken = null;
         }
     }
 

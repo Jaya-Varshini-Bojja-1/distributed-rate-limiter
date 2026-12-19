@@ -9,6 +9,8 @@ public final class ErrorCodes {
     public static final String DEFAULT_POLICY_PROTECTED = "DEFAULT_POLICY_PROTECTED";
     public static final String POLICY_VERSION_CONFLICT = "POLICY_VERSION_CONFLICT";
     public static final String CLIENT_SUSPENDED = "CLIENT_SUSPENDED";
+    public static final String UNAUTHORIZED = "UNAUTHORIZED";
+    public static final String FORBIDDEN = "FORBIDDEN";
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 
     private ErrorCodes() {

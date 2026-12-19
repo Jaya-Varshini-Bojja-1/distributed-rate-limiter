@@ -15,10 +15,14 @@ import org.springframework.web.client.RestClient;
  */
 public final class SnapshotClient implements AutoCloseable {
 
+    static final String INTERNAL_TOKEN_HEADER = "X-Internal-Token";
+
     private final HttpClient httpClient;
     private final RestClient restClient;
+    private final String internalToken;
 
-    public SnapshotClient(String baseUrl, Duration connectTimeout, Duration readTimeout) {
+    public SnapshotClient(String baseUrl, Duration connectTimeout, Duration readTimeout, String internalToken) {
+        this.internalToken = internalToken;
         this.httpClient = HttpClient.newBuilder()
                 .version(Version.HTTP_1_1)
                 .connectTimeout(connectTimeout)
@@ -35,6 +39,7 @@ public final class SnapshotClient implements AutoCloseable {
                     if (etag != null && !etag.isBlank()) {
                         headers.set(HttpHeaders.IF_NONE_MATCH, etag);
                     }
+                    headers.set(INTERNAL_TOKEN_HEADER, internalToken);
                 })
                 .exchange((request, response) -> {
                     byte[] body = read(response.getBody());

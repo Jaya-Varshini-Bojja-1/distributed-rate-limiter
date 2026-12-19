@@ -50,7 +50,14 @@ public final class SnapshotRefreshScheduler implements DisposableBean {
             this.executor = null;
             return;
         }
-        this.client = new SnapshotClient(properties.configBaseUrl(), snapshot.connectTimeout(), snapshot.readTimeout());
+        if (properties.internalToken() == null) {
+            throw new IllegalStateException("INTERNAL_TOKEN is required");
+        }
+        this.client = new SnapshotClient(
+                properties.configBaseUrl(),
+                snapshot.connectTimeout(),
+                snapshot.readTimeout(),
+                properties.internalToken());
         this.refresher = new SnapshotRefresher(client, holder, mapper, clock, snapshot.staleAfter());
         this.executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "snapshot-refresh");

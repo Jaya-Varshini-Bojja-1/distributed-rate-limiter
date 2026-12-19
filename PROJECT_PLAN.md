@@ -95,7 +95,7 @@ Frozen architecture pack: Sections 1–10 (approved). This file tracks implement
 - [x] Admin endpoints for plans, policies, clients, API keys
 - [x] Plan create + default policy in one transaction; default cannot be deleted
 - [x] Seed FREE / PRO / ENTERPRISE
-- [x] No Spring Security yet (Milestone 7)
+- [x] No Spring Security yet (Milestone 7). Historical: the admin API was unauthenticated. Superseded by Milestone 7.
 
 **Required tests**
 
@@ -109,7 +109,7 @@ Frozen architecture pack: Sections 1–10 (approved). This file tracks implement
 
 - `./mvnw test`: **BUILD SUCCESS**. config-service 6 unit tests (hash, path pattern, default-policy rule). gateway 1, demo-service 1. No Docker.
 - `./mvnw verify`: **BUILD SUCCESS**. `AdminApiIT` 7 tests on Testcontainers PostgreSQL 16.15. Flyway `V1` applied; `ddl-auto=validate` accepted the schema. Covered unique `ANY`, default-policy check and delete protection, `RESTRICT` / cascade, stale `version` → `409`, hash-only key storage, revoke idempotency, and `Cache-Control: no-store`.
-- Spring Security is not on the classpath. Snapshot and Redis code were not added.
+- At Milestone 1 completion, Spring Security was not on the classpath and the admin API was unauthenticated. That record is historical and is superseded by Milestone 7. Snapshot and Redis code were not added.
 
 ---
 
@@ -125,13 +125,13 @@ Frozen architecture pack: Sections 1–10 (approved). This file tracks implement
 - [x] Two ordered queries in one `READ ONLY REPEATABLE READ` transaction
 - [x] Serialize once → SHA-256 those bytes → send those bytes
 - [x] `If-None-Match` → `304`
-- [ ] Thin `X-Internal-Token` check (hardened in Milestone 7). Deferred: the endpoint is open on localhost until Milestone 7
+- [x] Thin `X-Internal-Token` check. Milestone 2 left the endpoint open on localhost and deferred the check. Milestone 7 completed it: `GET /internal/v1/snapshot` requires `X-Internal-Token`.
 
 **Required tests**
 
 - [x] Stable `ETag` when data is unchanged; contents rules (enabled policies, revoked omitted, suspended keys + `clientStatus`)
 
-**Completion criteria.** Gateway-ready snapshot contract; `304` works. The internal-token check remains Milestone 7.
+**Completion criteria.** Gateway-ready snapshot contract; `304` works. The internal-token check was deferred in this milestone. Milestone 7 now protects the endpoint.
 
 **Interview checkpoints.** Why `generatedAt` would break `304`; why `MAX(updated_at)` is wrong; MVCC / `REPEATABLE READ`.
 
@@ -139,7 +139,7 @@ Frozen architecture pack: Sections 1–10 (approved). This file tracks implement
 
 - `./mvnw test`: **BUILD SUCCESS**. config-service 15 unit tests (the Milestone 1 tests plus snapshot JSON, ETag, and assembler). gateway 1, demo-service 1. No Docker.
 - `./mvnw verify`: **BUILD SUCCESS**. `AdminApiIT` 7 tests unchanged. `SnapshotApiIT` 7 tests on Testcontainers PostgreSQL 16.15. Covered the seeded snapshot without `generatedAt`, a stable `ETag` equal to the SHA-256 of the body, `304` with an empty body, disabled policies omitted, revoked keys omitted, suspended keys kept with `clientStatus`, and a key committed between the two queries staying invisible under `REPEATABLE READ` (`transaction_read_only` on).
-- `X-Internal-Token` and Spring Security were not added. Gateway, `rate-limiter-core`, and demo-service were not changed.
+- At Milestone 2 completion, `X-Internal-Token` and Spring Security were not added. That record is historical. Milestone 7 protects `GET /internal/v1/snapshot`. Gateway, `rate-limiter-core`, and demo-service were not changed.
 
 ---
 
@@ -227,7 +227,7 @@ Frozen architecture pack: Sections 1–10 (approved). This file tracks implement
 
 **Verification notes (2026-12-19)**
 
-`./mvnw -pl gateway -am test`, `./mvnw -pl gateway -am verify`, and `./mvnw verify`: **BUILD SUCCESS**. `-am` is required because the sibling SNAPSHOT modules are not installed in the local repository. This Milestone 5 verification recorded 23 gateway unit tests and 7 gateway integration tests. config-service, snapshot-api, rate-limiter-core, and demo-service were not changed. At Milestone 5 completion, the gateway did not poll the snapshot and did not expose readiness. That description is historical; current polling and readiness are recorded under Milestone 6. The admin API is not authenticated. A process started without a loaded snapshot returns `503` for `/api/**`.
+`./mvnw -pl gateway -am test`, `./mvnw -pl gateway -am verify`, and `./mvnw verify`: **BUILD SUCCESS**. `-am` is required because the sibling SNAPSHOT modules are not installed in the local repository. This Milestone 5 verification recorded 23 gateway unit tests and 7 gateway integration tests. config-service, snapshot-api, rate-limiter-core, and demo-service were not changed. At Milestone 5 completion, the gateway did not poll the snapshot and did not expose readiness. That description is historical; current polling and readiness are recorded under Milestone 6. At Milestone 5 completion, the admin API was unauthenticated. That statement is historical and is superseded by Milestone 7. A process started without a loaded snapshot returns `503` for `/api/**`.
 
 Five additional test scenarios:
 
@@ -263,7 +263,7 @@ Five additional test scenarios:
 
 **Verification notes (2026-12-19)**
 
-`./mvnw -pl gateway -am test`, `./mvnw -pl gateway -am verify`, and `./mvnw verify`: **BUILD SUCCESS**. `-am` is required because the sibling SNAPSHOT modules are not installed in the local repository. Counts are in the Testing table in [README.md](README.md). config-service, snapshot-api, rate-limiter-core, demo-service, and Compose were not changed. The gateway polls `GET /internal/v1/snapshot` and does not send `X-Internal-Token`. Readiness is the loaded snapshot, not Redis. A process with no snapshot returns `503` for `/api/**`.
+`./mvnw -pl gateway -am test`, `./mvnw -pl gateway -am verify`, and `./mvnw verify`: **BUILD SUCCESS**. `-am` is required because the sibling SNAPSHOT modules are not installed in the local repository. Those commands recorded the counts then shown in the Testing table. The current table is the later Milestone 7 count. config-service, snapshot-api, rate-limiter-core, demo-service, and Compose were not changed. At Milestone 6 completion, the gateway polled `GET /internal/v1/snapshot` and did not send `X-Internal-Token`. That statement is historical. Milestone 7 sends `X-Internal-Token` on every snapshot poll. Readiness is the loaded snapshot, not Redis. A process with no snapshot returns `503` for `/api/**`.
 
 Tests added:
 
@@ -283,18 +283,24 @@ Tests added:
 
 **Implementation tasks**
 
-- [ ] Session login, CSRF, `HttpOnly` / `SameSite` cookie
-- [ ] One bcrypt admin from environment variables
-- [ ] Constant-time `X-Internal-Token`
-- [ ] Logging redaction
+- [x] Session login, CSRF, `HttpOnly` / `SameSite` cookie
+- [x] One bcrypt admin from environment variables
+- [x] Constant-time `X-Internal-Token`
+- [x] Logging redaction
 
 **Required tests**
 
-- [ ] CSRF; unauthenticated admin denied; bad internal token denied
+- [x] CSRF; unauthenticated admin denied; bad internal token denied
 
 **Completion criteria.** Admin and snapshot endpoints reject anonymous callers.
 
 **Interview checkpoints.** CSRF; bcrypt vs SHA-256; timing attacks.
+
+**Verification notes (2026-12-19)**
+
+`./mvnw -pl config-service -am test`, `./mvnw -pl config-service -am verify`, `./mvnw -pl gateway -am test`, `./mvnw -pl gateway -am verify`, and `./mvnw verify`: **BUILD SUCCESS**. `-am` is required for config-service as well as the gateway because the sibling SNAPSHOT modules are not installed in the local repository. That full `./mvnw verify` recorded config-service at 18 unit tests and 24 integration tests. A later `./mvnw -pl config-service -am verify`, after `stateChangeWithValidCsrfAndNoSessionIsUnauthorized`, recorded 18 unit tests and 25 integration tests. The Testing table in [README.md](README.md) uses 25. `docker compose config` for both Compose files does not print `ADMIN_PASSWORD_BCRYPT` or `INTERNAL_TOKEN`. `.env` remains gitignored. Compose files were not changed.
+
+The admin API requires a session. `POST /login` accepts form fields `username` and `password`. The raw `XSRF-TOKEN` cookie is sent back as `X-XSRF-TOKEN`. The session cookie is `HttpOnly` and `SameSite=Lax`. Missing or invalid `X-Internal-Token` values on `/internal/v1/snapshot` return the same `401` problem. The gateway sends that token on each poll. A blank token with polling enabled fails gateway startup. Login failure logs a request id and does not log the password.
 
 ---
 

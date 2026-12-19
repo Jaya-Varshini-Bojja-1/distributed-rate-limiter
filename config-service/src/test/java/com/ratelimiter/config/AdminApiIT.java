@@ -11,17 +11,17 @@ import java.util.Map;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ratelimiter.config.apikey.ApiKeyGenerator;
 
+import com.ratelimiter.config.support.SessionClient;
+
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -41,6 +41,14 @@ class AdminApiIT {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    private SessionClient session;
+
+    @BeforeEach
+    void login() {
+        session = new SessionClient(rest);
+        session.loginAsAdmin();
+    }
 
     @Test
     void flywayCreatesSchemaSeedAndConstraints() {
@@ -318,15 +326,7 @@ class AdminApiIT {
     }
 
     private ResponseEntity<JsonNode> exchange(HttpMethod method, String path, String json) {
-        HttpHeaders headers = new HttpHeaders();
-        HttpEntity<String> entity;
-        if (json == null) {
-            entity = new HttpEntity<>(headers);
-        } else {
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            entity = new HttpEntity<>(json, headers);
-        }
-        return rest.exchange(path, method, entity, JsonNode.class);
+        return session.exchange(method, path, json, JsonNode.class);
     }
 
     private static void assertConflict(ResponseEntity<JsonNode> response, String code) {

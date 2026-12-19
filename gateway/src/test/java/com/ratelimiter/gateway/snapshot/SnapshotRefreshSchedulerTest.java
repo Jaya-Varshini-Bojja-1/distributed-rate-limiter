@@ -16,6 +16,7 @@ import com.ratelimiter.snapshot.PolicySnapshot;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -29,7 +30,8 @@ import org.springframework.test.context.DynamicPropertySource;
         "gateway.snapshot.jitter=0s",
         "gateway.snapshot.interval=500ms",
         "gateway.snapshot.connect-timeout=200ms",
-        "gateway.snapshot.read-timeout=200ms"
+        "gateway.snapshot.read-timeout=200ms",
+        "gateway.internal-token=test-internal-token"
 })
 class SnapshotRefreshSchedulerTest {
 
@@ -62,6 +64,8 @@ class SnapshotRefreshSchedulerTest {
         assertEquals("\"abc\"", holder.etag());
         assertNotNull(holder.lastSuccessfulRefreshAt());
         assertTrue(CONFIG.getRequestCount() >= 1);
+        RecordedRequest request = CONFIG.takeRequest();
+        assertEquals("test-internal-token", request.getHeader(SnapshotClient.INTERNAL_TOKEN_HEADER));
 
         scheduler.destroy();
         int afterClose = CONFIG.getRequestCount();
