@@ -26,8 +26,9 @@ public class GatewayRouteConfiguration {
                 .before(uri(origin(properties.demoBaseUrl())))
                 .filter(requestFilter)
                 .build();
+        // Actuator health stays on this process. The catch-all must not turn it into a 404.
         RouterFunction<ServerResponse> unmatched = route("unmatched")
-                .route(path("/**"), problems::notFound)
+                .route(path("/**").and(path("/actuator/**").negate()), problems::notFound)
                 .build();
         return api.and(unmatched);
     }

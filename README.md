@@ -2,7 +2,7 @@
 
 A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce per-client API rate limits across multiple gateway instances using a **Token Bucket** stored in Redis and evaluated atomically with a Lua script.
 
-**Current status:** Milestone 5 — gateway request path. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It does not poll the configuration snapshot yet (Milestone 6), so a process with no snapshot returns `503` for `/api/**`. The dashboard and deployment are **planned, not implemented**. The admin API and snapshot endpoint have no authentication yet (Milestone 7).
+**Current status:** Milestone 6 — snapshot refresh, validation, and readiness. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The dashboard and deployment are **planned, not implemented**. The admin API and snapshot endpoint have no authentication yet (Milestone 7).
 
 | Area | Status |
 |---|---|
@@ -14,7 +14,7 @@ A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce 
 | `GET /internal/v1/snapshot` and ETag | Implemented (Milestone 2). Open locally; internal token is Milestone 7 |
 | Token Bucket / Redis Lua | Implemented in `rate-limiter-core` (Milestone 3) and enforced by the gateway (Milestone 5) |
 | Demo service orders API | Implemented (Milestone 4). In memory on port 8082. Not in Compose. The gateway forwards `/api/**` to it |
-| Gateway request path | Implemented (Milestone 5). Snapshot refresh is still Milestone 6 |
+| Gateway request path, snapshot refresh, and readiness | Implemented (Milestones 5–6) |
 | Security, dashboard, metrics, two-gateway load test, EC2 | Planned (Milestones 7–11) |
 
 ---
@@ -47,7 +47,7 @@ API clients will send requests through an API gateway with an `X-API-Key` header
 
 ## Architecture
 
-**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, and the gateway request path. PostgreSQL and Redis stay on a private Docker network. The gateway forwards `/api/**` after an API-key and Token Bucket check. It does not poll the snapshot yet.
+**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, and the gateway request path with snapshot refresh. PostgreSQL and Redis stay on a private Docker network. The gateway polls the Configuration Service, validates the whole snapshot before replacing it, and forwards `/api/**` after an API-key and Token Bucket check.
 
 **Planned runtime:**
 
@@ -69,7 +69,7 @@ flowchart LR
 
 | Component | Role | Status |
 |---|---|---|
-| **Gateway** | Authenticate API keys, apply Token Bucket, forward `/api/**` to the demo service | Request path implemented (Milestone 5). Snapshot refresh is Milestone 6 |
+| **Gateway** | Authenticate API keys, refresh the snapshot, apply Token Bucket, forward `/api/**` to the demo service | Request path and snapshot refresh implemented (Milestones 5–6) |
 | **rate-limiter-core** | Redis Lua Token Bucket library used by the gateway | Implemented (Milestone 3) and called by the gateway |
 | **Configuration Service** | Admin CRUD, PostgreSQL, and the snapshot endpoint | Admin API and snapshot endpoint implemented |
 | **snapshot-api** | Shared snapshot records (no Redis / HTTP) | Records implemented |
@@ -86,7 +86,7 @@ flowchart LR
 3. Gateway picks the most specific policy and calls Redis once (`EVALSHA`).
 4. If allowed, or if Redis is unavailable after the key and client checks, it forwards the request (API key stripped, trusted `X-Client-Id` set). A denied request returns `429` and is not forwarded.
 
-The gateway does **not** query PostgreSQL. It does not refresh the snapshot yet. Refresh from the Configuration Service, about every 10 seconds, is Milestone 6. Until a snapshot is loaded, `/api/**` returns `503` and Redis is not called. Paths outside `/api/**` return `404`.
+The gateway does **not** query PostgreSQL. It polls `GET /internal/v1/snapshot` on the Configuration Service (`CONFIG_BASE_URL`, default `http://localhost:8081`) about every 10 seconds, plus or minus 2 seconds, and sends the stored `ETag` as `If-None-Match`. A `200` is validated and replaces the in-memory snapshot. A `304` keeps that snapshot and records a successful refresh. A failed refresh keeps the last valid snapshot, so a key revoked only in PostgreSQL stays accepted until the next successful refresh. Until the first valid snapshot is loaded, `/api/**` returns `503` and Redis is not called. Other paths return `404`, except `/actuator/**`. The catch-all route excludes that prefix, so Actuator serves its health endpoints on this process. `/actuator/health/liveness` stays up. `/actuator/health/readiness` is down until a snapshot is loaded and does not check Redis.
 
 ### Maven modules
 
@@ -130,7 +130,7 @@ All of the following are **planned** unless marked implemented.
 - API-key authentication (`X-API-Key`, SHA-256 stored) — **implemented on the gateway (Milestone 5)**. Admin authentication is still Milestone 7
 - Plans and policies in PostgreSQL — **implemented (Milestone 1)**
 - Admin API for plans, policies, clients, and API keys — **implemented (Milestone 1)**
-- Configuration snapshots + `ETag` / `304` — **implemented (Milestone 2)**. Gateway polling is still planned (Milestone 6)
+- Configuration snapshots + `ETag` / `304` — **implemented (Milestone 2)**. Gateway polling, validation, and readiness are implemented (Milestone 6)
 - Admin dashboard — *planned*
 - Best-effort metrics flushed to Redis — *planned*
 - Maven multi-module + Compose infra — **implemented (Milestone 0)**
@@ -197,7 +197,7 @@ A valid `X-Request-Id` UUID is kept and echoed. Any other value is replaced with
 
 Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`, `NOT_FOUND`, `INTERNAL_ERROR`), plus `requestId`. Validation failures also include `errors`.
 
-`gateway` on port **8080** checks `X-API-Key` and forwards `/api/**` to `DEMO_BASE_URL` (default `http://localhost:8082`). Redis is `REDIS_HOST`, `REDIS_PORT`, and `REDIS_PASSWORD` (default `localhost:6379`, no password). Virtual threads are enabled. The gateway does not load a snapshot from the Configuration Service yet, so a live process returns `503` `SERVICE_UNAVAILABLE` with `Retry-After: 1` for `/api/**` and does not call Redis.
+`gateway` on port **8080** checks `X-API-Key` and forwards `/api/**` to `DEMO_BASE_URL` (default `http://localhost:8082`). Redis is `REDIS_HOST`, `REDIS_PORT`, and `REDIS_PASSWORD` (default `localhost:6379`, no password). The snapshot is loaded from `CONFIG_BASE_URL` (default `http://localhost:8081`). Virtual threads are enabled. The gateway polls `GET /internal/v1/snapshot` and does not send `X-Internal-Token`. The first poll runs at startup. Further polls before the first accepted snapshot use exponential backoff from 1 second, capped at 30 seconds, with ±20% jitter. After the first success, the delay is 10 seconds ± 2 seconds, including after later failures. Connect timeout is 2 seconds and read timeout is 5 seconds. A `200` is parsed and validated as a whole before it replaces the snapshot. A missing or blank `ETag` on that `200` clears the stored tag. A `304` updates the success time only. Any other status, a timeout, malformed JSON, or a snapshot that fails validation leaves the view, the stored `ETag`, and the success time unchanged. A snapshot that stays unsuccessful for 5 minutes logs one stale warning; the next successful `200` or `304` allows that warning again. Before the first valid snapshot, `/api/**` returns `503` `SERVICE_UNAVAILABLE` with `Retry-After: 1` and does not call Redis. `/actuator/health/readiness` is `DOWN` in that state and `UP` once a snapshot is loaded, even when Redis is down. `/actuator/health/liveness` stays `UP`. An old snapshot does not by itself return `503`.
 
 Once a snapshot is present, the gateway uses one snapshot read per request:
 
@@ -218,13 +218,9 @@ Redis keeps the Milestone 3 timeouts: 100 ms command and 500 ms connect. Backend
 
 | Application | Default local port | Endpoints |
 |---|---|---|
-| `gateway` | 8080 | `/api/**` after API-key and rate-limit checks. `503` until a snapshot is loaded |
+| `gateway` | 8080 | `/api/**` after API-key and rate-limit checks. `503` until the first snapshot. `/actuator/health/liveness` and `/actuator/health/readiness` |
 | `config-service` | 8081 | Admin API and `GET /internal/v1/snapshot` |
 | `demo-service` | 8082 | `GET` and `POST /api/orders` |
-
-### Planned (do not call these yet)
-
-- Gateway snapshot polling and readiness (Milestone 6)
 
 ---
 
@@ -356,7 +352,7 @@ Start infra with the override first. `config-service` connects to `localhost:543
 
 ### Run the gateway
 
-Redis should be reachable to enforce rate limits. Start `demo-service` as well when a forwarded call should reach the orders API. The gateway does not load a snapshot yet, so `/api/**` returns `503` until Milestone 6.
+Start `config-service` so the gateway can load a snapshot. Redis should be reachable to enforce rate limits. Start `demo-service` as well when a forwarded call should reach the orders API. Until the first snapshot arrives, `/api/**` returns `503`.
 
 ```bash
 ./mvnw -pl gateway spring-boot:run
@@ -394,10 +390,10 @@ Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md
 | snapshot-api | 0 | 0 |
 | rate-limiter-core | 10 | 12 |
 | config-service | 15 | 14 |
-| gateway | 23 | 7 |
+| gateway | 42 | 7 |
 | demo-service | 17 | 0 |
 
-The five additional Milestone 5 scenarios are under Milestone 5 in [PROJECT_PLAN.md](PROJECT_PLAN.md).
+The five additional Milestone 5 scenarios are under Milestone 5 in [PROJECT_PLAN.md](PROJECT_PLAN.md). The Milestone 6 refresh, validation, and readiness scenarios are under Milestone 6.
 
 ### Future strategy (approved)
 

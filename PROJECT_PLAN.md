@@ -227,7 +227,7 @@ Frozen architecture pack: Sections 1–10 (approved). This file tracks implement
 
 **Verification notes (2026-12-19)**
 
-`./mvnw -pl gateway -am test`, `./mvnw -pl gateway -am verify`, and `./mvnw verify`: **BUILD SUCCESS**. `-am` is required because the sibling SNAPSHOT modules are not installed in the local repository. Counts are in the Testing table in [README.md](README.md). config-service, snapshot-api, rate-limiter-core, and demo-service were not changed. The gateway does not poll the snapshot, expose readiness, or authenticate the admin API. A process started without a loaded snapshot returns `503` for `/api/**`.
+`./mvnw -pl gateway -am test`, `./mvnw -pl gateway -am verify`, and `./mvnw verify`: **BUILD SUCCESS**. `-am` is required because the sibling SNAPSHOT modules are not installed in the local repository. This Milestone 5 verification recorded 23 gateway unit tests and 7 gateway integration tests. config-service, snapshot-api, rate-limiter-core, and demo-service were not changed. At Milestone 5 completion, the gateway did not poll the snapshot and did not expose readiness. That description is historical; current polling and readiness are recorded under Milestone 6. The admin API is not authenticated. A process started without a loaded snapshot returns `503` for `/api/**`.
 
 Five additional test scenarios:
 
@@ -247,19 +247,31 @@ Five additional test scenarios:
 
 **Implementation tasks**
 
-- [ ] ~10 s fixed-delay poll + jitter; timeouts
-- [ ] `ETag` / `304`; update `lastSuccessfulRefreshAt` on 200 and 304
-- [ ] All-or-nothing validation; one `AtomicReference` read per request
-- [ ] Readiness = snapshot loaded, not Redis up
-- [ ] Keep last snapshot on refresh failure
+- [x] ~10 s fixed-delay poll + jitter; timeouts
+- [x] `ETag` / `304`; update `lastSuccessfulRefreshAt` on 200 and 304
+- [x] All-or-nothing validation; one `AtomicReference` read per request
+- [x] Readiness = snapshot loaded, not Redis up
+- [x] Keep last snapshot on refresh failure
 
 **Required tests**
 
-- [ ] Invalid snapshot rejected; 304 updates timestamp; readiness UP if Redis is down; `503` before first snapshot
+- [x] Invalid snapshot rejected; 304 updates timestamp; readiness UP if Redis is down; `503` before first snapshot
 
 **Completion criteria.** Refresh and health match the frozen pack.
 
 **Interview checkpoints.** Eventual consistency (~10–12 s typical); liveness vs readiness; revoked keys during a config outage.
+
+**Verification notes (2026-12-19)**
+
+`./mvnw -pl gateway -am test`, `./mvnw -pl gateway -am verify`, and `./mvnw verify`: **BUILD SUCCESS**. `-am` is required because the sibling SNAPSHOT modules are not installed in the local repository. Counts are in the Testing table in [README.md](README.md). config-service, snapshot-api, rate-limiter-core, demo-service, and Compose were not changed. The gateway polls `GET /internal/v1/snapshot` and does not send `X-Internal-Token`. Readiness is the loaded snapshot, not Redis. A process with no snapshot returns `503` for `/api/**`.
+
+Tests added:
+
+- An invalid snapshot is rejected. Duplicate policy ids, duplicate plan codes, and `clientStatus` `PENDING` are accepted (`SnapshotValidatorTest`).
+- `304` keeps the same view and `ETag` and updates `lastSuccessfulRefreshAt`. A `200` without an `ETag` clears the stored tag. A failed refresh changes neither the view, the `ETag`, nor the timestamp. The stale warning is logged once and resets after a successful `200` or `304` (`SnapshotRefreshTest`).
+- Readiness is `DOWN` with an empty holder and `UP` after a valid snapshot while Redis is down. Liveness stays `UP`. `/api/**` is `503` before the first snapshot, and Redis is not called (`GatewayReadinessTest`).
+- The scheduler loads a snapshot from `200`, and `destroy()` stops further polls (`SnapshotRefreshSchedulerTest`).
+- Startup backoff and the steady 8–12 second delay (`RefreshScheduleTest`).
 
 ---
 

@@ -24,6 +24,36 @@ gateway:
     port: ${REDIS_PORT:6379}
     password: ${REDIS_PASSWORD:}
   demo-base-url: ${DEMO_BASE_URL:http://localhost:8082}
+  config-base-url: ${CONFIG_BASE_URL:http://localhost:8081}
   http:
     connect-timeout: 2s
     response-timeout: 10s
+  snapshot:
+    enabled: true
+    interval: 10s
+    jitter: 2s
+    connect-timeout: 2s
+    read-timeout: 5s
+    startup-min: 1s
+    startup-max: 30s
+    stale-after: 5m
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+      group:
+        readiness:
+          include: readinessState,snapshot
+          show-details: always
+        liveness:
+          include: livenessState
+  health:
+    redis:
+      enabled: false
