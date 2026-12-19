@@ -184,16 +184,23 @@ Frozen architecture pack: Sections 1–10 (approved). This file tracks implement
 
 **Implementation tasks**
 
-- [ ] Small in-memory HTTP API (for example orders)
-- [ ] No second database; not published in full-stack Compose
+- [x] Small in-memory HTTP API (for example orders)
+- [x] No second database; not published in full-stack Compose
 
 **Required tests**
 
-- [ ] Web slice / context tests for the demo endpoints
+- [x] Web slice / context tests for the demo endpoints
 
 **Completion criteria.** Demo responds locally; no limiter logic.
 
 **Interview checkpoints.** Why backends trust `X-Client-Id` only when they are not public.
+
+**Verification notes (2026-11-05)**
+
+- `./mvnw -pl demo-service test`: **BUILD SUCCESS**. 17 tests. 6 unit tests (order store and `X-Client-Id` parsing), 6 web-slice tests, and 5 context tests (full MockMvc path plus a check that JPA and Redis are absent). No Docker.
+- `./mvnw -pl demo-service verify`: **BUILD SUCCESS**. Same 17 tests. Failsafe reported no `*IT` tests.
+- `./mvnw verify`: **BUILD SUCCESS**. This includes the reactor `test` phase. rate-limiter-core stays at 10 unit tests and 12 Redis 7 integration tests. config-service stays at 15 unit tests and 14 PostgreSQL 16 integration tests. gateway stays at 1 context test. demo-service is 17 tests and no containers. Gateway, config-service, rate-limiter-core, and snapshot-api were not changed. Compose was not changed. The demo service has no rate-limit logic and is not a Compose service.
+- Local `./mvnw -pl demo-service spring-boot:run` on port 8082: `POST /api/orders` returned `201`, `Location: /api/orders/1`, trimmed `sku`, and echoed the supplied `X-Request-Id`. `GET /api/orders` listed that order and replaced a malformed `X-Request-Id`. `GET /api/orders/9` returned `404` `application/problem+json` with `code` `NOT_FOUND`. The process was stopped afterward.
 
 ---
 

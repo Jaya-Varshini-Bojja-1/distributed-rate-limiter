@@ -1,6 +1,7 @@
 spring:
   application:
     name: demo-service
+  # In-memory only. This service has no datasource, Redis client, or Configuration Service client.
 
 server:
   port: 8082

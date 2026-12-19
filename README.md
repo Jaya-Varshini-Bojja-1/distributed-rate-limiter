@@ -2,7 +2,7 @@
 
 A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce per-client API rate limits across multiple gateway instances using a **Token Bucket** stored in Redis and evaluated atomically with a Lua script.
 
-**Current status:** Milestone 3 — Redis Lua Token Bucket in `rate-limiter-core`. Gateway filters, the dashboard, and deployment are **planned, not implemented**. The admin API and snapshot endpoint have no authentication yet (Milestone 7).
+**Current status:** Milestone 4 — in-memory orders API in `demo-service`. Gateway filters, the dashboard, and deployment are **planned, not implemented**. The admin API and snapshot endpoint have no authentication yet (Milestone 7). The gateway does not forward to the demo service yet.
 
 | Area | Status |
 |---|---|
@@ -13,6 +13,7 @@ A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce 
 | Admin API on `config-service` | Implemented (Milestone 1). Open locally; do not expose it publicly |
 | `GET /internal/v1/snapshot` and ETag | Implemented (Milestone 2). Open locally; internal token is Milestone 7 |
 | Token Bucket / Redis Lua | Implemented in `rate-limiter-core` (Milestone 3). The gateway does not call it yet |
+| Demo service orders API | Implemented (Milestone 4). In memory on port 8082. Not in Compose. The gateway does not forward yet |
 | Gateway filters and snapshot refresh | Planned (Milestones 5–6) |
 | Security, dashboard, metrics, two-gateway load test, EC2 | Planned (Milestones 7–11) |
 
@@ -46,7 +47,7 @@ API clients will send requests through an API gateway with an `X-API-Key` header
 
 ## Architecture
 
-**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, plus PostgreSQL and Redis on a private Docker network. The gateway does not poll the snapshot yet.
+**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, and the in-memory demo orders API. PostgreSQL and Redis stay on a private Docker network. The gateway does not poll the snapshot or forward to the demo service yet.
 
 **Planned runtime:**
 
@@ -72,7 +73,7 @@ flowchart LR
 | **rate-limiter-core** | Redis Lua Token Bucket library used by the gateway | Implemented (Milestone 3). Not wired into the gateway yet |
 | **Configuration Service** | Admin CRUD, PostgreSQL, and the snapshot endpoint | Admin API and snapshot endpoint implemented |
 | **snapshot-api** | Shared snapshot records (no Redis / HTTP) | Records implemented |
-| **Demo service** | Tiny in-memory backend behind the gateway | Skeleton only |
+| **Demo service** | In-memory orders API the gateway will forward to | Implemented (Milestone 4). No rate limiting. Not in Compose |
 | **PostgreSQL 16** | Durable plans, clients, keys, policies | Schema applied by Flyway when `config-service` starts |
 | **Redis 7** | Token buckets and later metrics | Bucket library implemented. Metrics are still Milestone 9. Compose Redis is local infra only |
 | **React dashboard** | Admin UI | Placeholder directory |
@@ -133,6 +134,7 @@ All of the following are **planned** unless marked implemented.
 - Admin dashboard — *planned*
 - Best-effort metrics flushed to Redis — *planned*
 - Maven multi-module + Compose infra — **implemented (Milestone 0)**
+- In-memory demo orders API — **implemented (Milestone 4)**. Gateway forwarding is Milestone 5
 
 ---
 
@@ -181,11 +183,27 @@ Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`,
 
 The snapshot body is configuration only. There is no `generatedAt`. `plans` lists each plan id and code with its enabled policies (`policyId`, `pathPattern`, `httpMethod`, `capacity`, `refillTokens`, `refillPeriodSeconds`). `apiKeys` lists non-revoked keys, including keys of suspended clients, as `keyHash`, `clientId`, `planId`, and `clientStatus`. The `ETag` is a strong quoted SHA-256 of those exact response bytes. Send it back as `If-None-Match` to receive `304` with an empty body when nothing changed.
 
+`demo-service` on port **8082** serves an in-memory orders API. It does not use PostgreSQL, Redis, or the Configuration Service, and Docker Compose does not run it. Orders disappear when the process stops. The gateway does not call this service yet.
+
+| Method and path | Success |
+|---|---|
+| `POST /api/orders` | `201` and `Location` |
+| `GET /api/orders` | `200` array, ascending `id` |
+| `GET /api/orders/{orderId}` | `200`, or `404` when the id is unknown |
+
+Create body: `{ "sku": "WIDGET", "quantity": 2 }`. `sku` is required, trimmed, and at most 64 characters. `quantity` is an integer from 1 to 1000. The response fields are `id`, `sku`, `quantity`, `clientId`, and `createdAt` (UTC).
+
+`X-Client-Id` is optional. When present it must be a positive integer, and that value is stored and returned as `clientId`. When it is absent, `clientId` is null. The service does not check `X-API-Key` and does not prove that the client id is genuine. Trusting the header is safe only when this process is reached through the gateway and is not published on a public port. A direct call to localhost can set any client id.
+
+A valid `X-Request-Id` UUID is kept and echoed. Any other value is replaced with a new UUID and is not logged.
+
+Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`, `NOT_FOUND`, `INTERNAL_ERROR`), plus `requestId`. Validation failures also include `errors`.
+
 | Application | Default local port | Endpoints |
 |---|---|---|
 | `gateway` | 8080 | None implemented |
 | `config-service` | 8081 | Admin API and `GET /internal/v1/snapshot` |
-| `demo-service` | 8082 | None implemented |
+| `demo-service` | 8082 | `GET` and `POST /api/orders` |
 
 ### Planned (do not call these yet)
 
@@ -317,7 +335,24 @@ Add `-v` only if you also want to delete the Postgres volume.
 
 ### Run a Spring Boot app from the IDE (optional)
 
-Start infra with the override first. `config-service` connects to `localhost:5432` and applies Flyway on startup. `gateway` and `demo-service` still do not use Postgres or Redis. Override the database password with `POSTGRES_PASSWORD` when `.env` is not `change-me`.
+Start infra with the override first. `config-service` connects to `localhost:5432` and applies Flyway on startup. `gateway` and `demo-service` do not use Postgres or Redis. Override the database password with `POSTGRES_PASSWORD` when `.env` is not `change-me`.
+
+### Run the demo service
+
+No Docker is required. The process listens on `http://localhost:8082`. Orders stay in memory until it stops.
+
+```bash
+./mvnw -pl demo-service spring-boot:run
+```
+
+```bash
+curl -i -X POST http://localhost:8082/api/orders \
+  -H 'Content-Type: application/json' \
+  -H 'X-Client-Id: 42' \
+  -d '{"sku":"WIDGET","quantity":2}'
+
+curl -i http://localhost:8082/api/orders
+```
 
 ---
 
@@ -325,9 +360,9 @@ Start infra with the override first. `config-service` connects to `localhost:543
 
 ### Current tests
 
-`./mvnw test` runs unit tests and the gateway and demo context tests. It does not need Docker.
+`./mvnw test` runs unit tests, the demo web slice, and the gateway and demo context tests. It does not need Docker.
 
-`./mvnw verify` also runs Testcontainers integration tests: `rate-limiter-core` `TokenBucketIT` on Redis 7, and `config-service` `AdminApiIT` and `SnapshotApiIT` on PostgreSQL 16.
+`./mvnw verify` also runs Testcontainers integration tests: `rate-limiter-core` `TokenBucketIT` on Redis 7, and `config-service` `AdminApiIT` and `SnapshotApiIT` on PostgreSQL 16. `demo-service` has no `*IT` tests.
 
 Verified on 2026-11-05 (Java 21.0.13.0.3, Maven 3.10.0):
 
@@ -337,9 +372,9 @@ Verified on 2026-11-05 (Java 21.0.13.0.3, Maven 3.10.0):
 | rate-limiter-core | 10 unit tests | 12 integration tests, Redis 7 |
 | config-service | 15 unit tests | 14 integration tests, PostgreSQL 16 |
 | gateway | 1 context test | none |
-| demo-service | 1 context test | none |
+| demo-service | 17 tests (6 unit, 6 web slice, 5 context) | none |
 
-`./mvnw test` and `./mvnw verify`: **BUILD SUCCESS**. `rate-limiter-core` verify adds 12 Redis 7 tests, including the concurrent bucket test. config-service verify adds 14 PostgreSQL 16 tests: 7 admin tests and 7 snapshot tests. Details are in [PROJECT_PLAN.md](PROJECT_PLAN.md).
+`./mvnw test` and `./mvnw verify`: **BUILD SUCCESS**. demo-service adds 17 tests and no containers. `rate-limiter-core` verify adds 12 Redis 7 tests, including the concurrent bucket test. config-service verify adds 14 PostgreSQL 16 tests: 7 admin tests and 7 snapshot tests. Details are in [PROJECT_PLAN.md](PROJECT_PLAN.md).
 
 ### Future strategy (approved)
 
