@@ -2,7 +2,7 @@
 
 A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce per-client API rate limits across multiple gateway instances using a **Token Bucket** stored in Redis and evaluated atomically with a Lua script.
 
-**Current status:** Milestone 8 — React dashboard and nginx. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds and sends `X-Internal-Token`. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The admin API requires a session and CSRF. nginx serves the dashboard at `/` and publishes port 80. Exact `/login` and `/logout`, plus `/api/v1/admin/`, go to the Configuration Service. Other `/api/` paths go to the single gateway. `/internal/` and `/actuator/` are not proxied. Metrics, a second gateway, and TLS are **planned, not implemented**.
+**Current status:** Milestone 9 — Best-effort metrics. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds and sends `X-Internal-Token`. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The admin API requires a session and CSRF. nginx serves the dashboard at `/` and publishes port 80. Exact `/login` and `/logout`, plus `/api/v1/admin/`, go to the Configuration Service. Other `/api/` paths go to the single gateway. `/internal/` and `/actuator/` are not proxied. Allowed, denied, and fail-open counts are buffered in the gateway and flushed to Redis. The dashboard reads them from the authenticated Configuration Service admin API. A second gateway and TLS are **planned, not implemented**.
 
 | Area | Status |
 |---|---|
@@ -17,7 +17,8 @@ A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce 
 | Gateway request path, snapshot refresh, and readiness | Implemented (Milestones 5–6) |
 | Admin session, CSRF, and internal snapshot token | Implemented (Milestone 7) |
 | React dashboard and nginx on port 80 | Implemented (Milestone 8). Login screen is `/`. TLS is still Milestone 11 |
-| Metrics, two-gateway load test, EC2 | Planned (Milestones 9–11) |
+| Best-effort metrics | Implemented (Milestone 9). Counts can be lost or double-counted. They are not an audit log |
+| Two-gateway load test, EC2 | Planned (Milestones 10–11) |
 
 ---
 
@@ -49,7 +50,7 @@ API clients will send requests through an API gateway with an `X-API-Key` header
 
 ## Architecture
 
-**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, the gateway request path with snapshot refresh, and a same-origin dashboard behind nginx. The admin API requires a session and CSRF. The snapshot endpoint requires `X-Internal-Token` and is not reachable through nginx. PostgreSQL and Redis stay on the backend Docker network. The gateway polls the Configuration Service, validates the whole snapshot before replacing it, and forwards `/api/**` after an API-key and Token Bucket check. A second gateway is still Milestone 10.
+**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, the gateway request path with snapshot refresh, best-effort metrics, and a same-origin dashboard behind nginx. The admin API requires a session and CSRF. The snapshot endpoint requires `X-Internal-Token` and is not reachable through nginx. PostgreSQL and Redis stay on the backend Docker network. The gateway polls the Configuration Service, validates the whole snapshot before replacing it, and forwards `/api/**` after an API-key and Token Bucket check. It then records the consume result in memory and flushes those deltas to Redis. The dashboard reads metrics through the authenticated Configuration Service admin API. A second gateway is still Milestone 10.
 
 ```mermaid
 flowchart LR
@@ -57,7 +58,7 @@ flowchart LR
     Browser --> Nginx
     Nginx --> GW1[Gateway instance 1]
     Nginx --> Config[Configuration Service]
-    GW1 --> Redis[(Redis token buckets)]
+    GW1 --> Redis[(Redis token buckets and metrics)]
     Config --> PG[(PostgreSQL)]
     GW1 --> Demo[Demo service]
 ```
@@ -66,14 +67,14 @@ flowchart LR
 
 | Component | Role | Status |
 |---|---|---|
-| **Gateway** | Authenticate API keys, refresh the snapshot, apply Token Bucket, forward `/api/**` to the demo service | Request path and snapshot refresh implemented (Milestones 5–6) |
-| **rate-limiter-core** | Redis Lua Token Bucket library used by the gateway | Implemented (Milestone 3) and called by the gateway |
-| **Configuration Service** | Admin CRUD, PostgreSQL, and the snapshot endpoint | Admin API and snapshot endpoint implemented |
+| **Gateway** | Authenticate API keys, refresh the snapshot, apply Token Bucket, record best-effort metrics, and forward `/api/**` to the demo service | Request path, snapshot refresh, and metrics flush implemented (Milestones 5–6 and 9) |
+| **rate-limiter-core** | Redis Lua Token Bucket and the in-memory metrics delta buffer used by the gateway | Token Bucket implemented (Milestone 3). Metrics buffer implemented (Milestone 9) |
+| **Configuration Service** | Admin CRUD, PostgreSQL, the snapshot endpoint, and admin reads of the Redis metric hashes | Admin API, snapshot endpoint, and metrics reads implemented |
 | **snapshot-api** | Shared snapshot records (no Redis / HTTP) | Records implemented |
 | **Demo service** | In-memory orders API the gateway forwards to | Implemented (Milestone 4). No rate limiting. Full-stack Compose runs it with no published port |
 | **PostgreSQL 16** | Durable plans, clients, keys, policies | Schema applied by Flyway when `config-service` starts |
-| **Redis 7** | Token buckets and later metrics | Bucket library implemented. Metrics are still Milestone 9. Compose Redis has no published port in the full-stack file |
-| **React dashboard** | Admin UI for plans, policies, clients, and API keys | Implemented (Milestone 8). The metrics screen is a static stub |
+| **Redis 7** | Token buckets and best-effort metric hashes | Bucket library and metric hashes implemented. Compose Redis has no published port in the full-stack file |
+| **React dashboard** | Admin UI for plans, policies, clients, API keys, and metrics | Implemented (Milestone 8). The metrics screen reads the authenticated Configuration Service admin API (Milestone 9) |
 | **nginx** | Same-origin admin UI and public `/api/` | Implemented on port 80 (Milestone 8). TLS is Milestone 11 |
 
 ### Request flow
@@ -82,8 +83,39 @@ flowchart LR
 2. Gateway keeps or replaces `X-Request-Id`, hashes the key, and loads the client from the in-memory snapshot.
 3. Gateway picks the most specific policy and calls Redis once (`EVALSHA`).
 4. If allowed, or if Redis is unavailable after the key and client checks, it forwards the request (API key stripped, trusted `X-Client-Id` set). A denied request returns `429` and is not forwarded.
+5. After an allowed, denied, or fail-open result, the gateway adds one to its in-memory metrics buffer. That record cannot change the status, headers, or forwarding decision. The buffer is flushed to Redis on a separate connection. See [Best-effort metrics](#best-effort-metrics).
 
 The gateway does **not** query PostgreSQL. It polls `GET /internal/v1/snapshot` on the Configuration Service (`CONFIG_BASE_URL`, default `http://localhost:8081`) about every 10 seconds, plus or minus 2 seconds, and sends the stored `ETag` as `If-None-Match`. A `200` is validated and replaces the in-memory snapshot. A `304` keeps that snapshot and records a successful refresh. A failed refresh keeps the last valid snapshot, so a key revoked only in PostgreSQL stays accepted until the next successful refresh. Until the first valid snapshot is loaded, `/api/**` returns `503` and Redis is not called. Other paths return `404`, except `/actuator/**`. The catch-all route excludes that prefix, so Actuator serves its health endpoints on this process. `/actuator/health/liveness` stays up. `/actuator/health/readiness` is down until a snapshot is loaded and does not check Redis.
+
+### Best-effort metrics
+
+The gateway counts three outcomes after a real Token Bucket result: allowed, denied, and fail-open. It adds each one to an in-memory delta buffer. One background thread flushes that buffer about every 5 seconds (`gateway.metrics.flush-interval`, default 5 seconds). The flush uses its own Redis connection, with the same host, port, password, and 100 ms / 500 ms timeouts as the bucket client. It does not run inside `tryConsume`.
+
+Redis stores three hashes. These are separate from `rl:bucket:<clientId>:<policyId>`.
+
+| Key | Fields |
+|---|---|
+| `rl:metrics:allowed` | Policy id. The value is the allowed count flushed for that policy |
+| `rl:metrics:denied` | Policy id. The value is the denied count flushed for that policy |
+| `rl:metrics:fail_open` | One field, `total` |
+
+Allowed and denied are grouped by policy id. Fail-open is the single field `total`. The summary totals for allowed and denied are the sums of those policy fields when the admin API reads them. A successful flush refreshes a 24-hour TTL on all three keys. An empty buffer does not call Redis, so an idle gateway does not refresh that TTL.
+
+These numbers are best-effort. They are not exactly-once, and they are not an audit log.
+
+- A failed flush restores the captured deltas so the next flush can retry them.
+- If Redis applies an increment and its reply is lost, the retry can double-count that delta.
+- If the gateway process crashes, deltas still sitting in memory are lost.
+
+Metrics do not affect the request decision. A failure while recording or flushing leaves authentication, the rate-limit result, headers, and forwarding unchanged. The gateway does not count an authentication failure (`401` or `403`), a missing snapshot (`503`), a missing policy (`500`), or a rate-limiter contract failure (`500`). Fail-open does not increment allowed.
+
+The gateway also increments local Micrometer counters for the same three outcomes. The flush reads the in-memory buffer. `/actuator/metrics` is not exposed.
+
+The Configuration Service reads the three hashes for the admin API. It does not depend on `rate-limiter-core`, so it keeps its own copy of the key names. Both the gateway flush and that read use `REDIS_HOST`, `REDIS_PORT`, and `REDIS_PASSWORD`. The IDE default is `localhost:6379`. Full-stack Compose sets the Configuration Service host to `redis`. The Configuration Service still starts when Redis is down. Snapshot age stays on the existing health indicator. Redis snapshot-age keys remain Milestone 10.
+
+`GET /api/v1/admin/metrics/summary` returns `allowed`, `denied`, and `failOpen`. `GET /api/v1/admin/metrics/policies` returns one row per numeric policy id, sorted by `policyId`, with `planCode`, `pathPattern`, `httpMethod`, `allowed`, and `denied`. A policy id that is not in PostgreSQL is still returned, and those three metadata fields are null. A non-numeric hash field is ignored. Empty hashes return `200`, zero totals, and an empty policy list. Both calls need the admin session. A GET does not need a CSRF token. If Redis cannot be read, both return `503` `application/problem+json` with `code` `INTERNAL_ERROR` and detail `Metrics are temporarily unavailable.` Other admin routes still succeed.
+
+The dashboard metrics screen calls those two Configuration Service endpoints through the same session as the rest of the admin UI. It does not read Redis, and it does not call the gateway for metrics.
 
 ### Maven modules
 
@@ -130,7 +162,7 @@ All of the following are **planned** unless marked implemented.
 - Admin API for plans, policies, clients, and API keys — **implemented (Milestone 1)** and protected (Milestone 7)
 - Configuration snapshots + `ETag` / `304` — **implemented (Milestone 2)**. Gateway polling, validation, and readiness are implemented (Milestone 6)
 - Admin dashboard — **implemented (Milestone 8)**. The browser talks only to nginx. `/login` stays the Config Service endpoint, and the login screen is `/`
-- Best-effort metrics flushed to Redis — *planned*
+- Best-effort metrics flushed to Redis — **implemented (Milestone 9)**. A lost reply can double-count, and a crash can drop unflushed deltas. These counts are not an audit log
 - Maven multi-module + Compose infra — **implemented (Milestone 0)**
 - In-memory demo orders API — **implemented (Milestone 4)**. Gateway forwarding is implemented (Milestone 5)
 
@@ -175,12 +207,14 @@ Token Bucket, lazy refill. The production math is only in `rate-limiter-core/src
 | `GET /api/v1/admin/clients/{clientId}/api-keys` | `200`. Prefix and dates only |
 | `POST /api/v1/admin/clients/{clientId}/api-keys` | `201`, raw key once, `Cache-Control: no-store` |
 | `POST /api/v1/admin/clients/{clientId}/api-keys/{keyId}/revoke` | `200`. Safe to call again |
+| `GET /api/v1/admin/metrics/summary` | `200`. `allowed`, `denied`, and `failOpen` |
+| `GET /api/v1/admin/metrics/policies` | `200` array, sorted by `policyId` |
 | `GET /login` | `204` and an `XSRF-TOKEN` cookie |
 | `POST /login` | `204` and a session cookie, or `401` |
 | `POST /logout` | `204` |
 | `GET /internal/v1/snapshot` | `200` and `ETag`, or `304` when `If-None-Match` matches. Requires `X-Internal-Token` |
 
-Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`, `NOT_FOUND`, `DUPLICATE`, `PLAN_IN_USE`, `DEFAULT_POLICY_PROTECTED`, `POLICY_VERSION_CONFLICT`, `CLIENT_SUSPENDED`, `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL_ERROR`). Security failures include `requestId`, which matches `X-Request-Id`. If PostgreSQL cannot be reached, the snapshot endpoint returns `503` with `INTERNAL_ERROR`.
+Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`, `NOT_FOUND`, `DUPLICATE`, `PLAN_IN_USE`, `DEFAULT_POLICY_PROTECTED`, `POLICY_VERSION_CONFLICT`, `CLIENT_SUSPENDED`, `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL_ERROR`). Security failures include `requestId`, which matches `X-Request-Id`. If PostgreSQL cannot be reached, the snapshot endpoint returns `503` with `INTERNAL_ERROR`. If Redis cannot be read, `GET /api/v1/admin/metrics/summary` and `GET /api/v1/admin/metrics/policies` return `503` with `INTERNAL_ERROR` and detail `Metrics are temporarily unavailable.` The hashes, the five-second flush, and the lost-reply behavior are described in [Best-effort metrics](#best-effort-metrics).
 
 The snapshot body is configuration only. There is no `generatedAt`. `plans` lists each plan id and code with its enabled policies (`policyId`, `pathPattern`, `httpMethod`, `capacity`, `refillTokens`, `refillPeriodSeconds`). `apiKeys` lists non-revoked keys, including keys of suspended clients, as `keyHash`, `clientId`, `planId`, and `clientStatus`. The `ETag` is a strong quoted SHA-256 of those exact response bytes. Send it back as `If-None-Match` to receive `304` with an empty body when nothing changed.
 
@@ -374,7 +408,7 @@ set +a
 
 ### Run the configuration service
 
-Postgres must already be up. The process listens on `http://localhost:8081` and requires `ADMIN_USERNAME`, `ADMIN_PASSWORD_BCRYPT`, and `INTERNAL_TOKEN`.
+Postgres must already be up. The process listens on `http://localhost:8081` and requires `ADMIN_USERNAME`, `ADMIN_PASSWORD_BCRYPT`, and `INTERNAL_TOKEN`. Metrics reads use `REDIS_HOST`, `REDIS_PORT`, and `REDIS_PASSWORD` (default `localhost:6379`). The process still starts when Redis is down. Plan, client, and policy routes then keep working, and the two metrics routes return `503`.
 
 ```bash
 ./mvnw -pl config-service spring-boot:run
@@ -428,17 +462,17 @@ npm test
 
 `./mvnw test` runs the unit tests in the table below and does not need Docker. `./mvnw verify` runs those unit tests and the integration tests. Docker must be running. `./mvnw -pl config-service test` and `./mvnw -pl gateway test` need `-am` until the sibling SNAPSHOT modules are installed.
 
-Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. `./mvnw test` and `./mvnw verify` on 2026-12-19, after the Milestone 8 dashboard and nginx files, finished with **BUILD SUCCESS** on Java 21.0.13.0.3. The counts below are from that verify. `cd dashboard && npm test` ran 8 Vitest tests, all passing. `infrastructure/docker/smoke-login.sh` passed against the full stack on port 80.
+Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. `./mvnw test` and `./mvnw verify` on 2026-12-19, after the Milestone 9 metrics files, finished with **BUILD SUCCESS**. The counts below are from that verify. `cd dashboard && npm test` ran 9 Vitest tests, all passing. The metrics screen was not verified in a browser.
 
 | Module | Unit tests | Integration tests |
 |---|---|---|
 | snapshot-api | 0 | 0 |
-| rate-limiter-core | 10 | 12 |
-| config-service | 18 | 25 |
-| gateway | 44 | 7 |
+| rate-limiter-core | 15 | 14 |
+| config-service | 20 | 29 |
+| gateway | 49 | 7 |
 | demo-service | 17 | 0 |
 
-The five additional Milestone 5 scenarios are under Milestone 5 in [PROJECT_PLAN.md](PROJECT_PLAN.md). The Milestone 6 refresh, validation, and readiness scenarios are under Milestone 6.
+The five additional Milestone 5 scenarios are under Milestone 5 in [PROJECT_PLAN.md](PROJECT_PLAN.md). The Milestone 6 refresh, validation, and readiness scenarios are under Milestone 6. Milestone 9 added the in-memory buffer tests, the Redis 7 flush tests, the gateway recording tests, and the Configuration Service metrics API tests, including a stopped Redis container. Those flush tests do not treat a lost Redis reply as exactly-once.
 
 ### Future strategy (approved)
 

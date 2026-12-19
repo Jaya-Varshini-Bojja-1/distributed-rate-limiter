@@ -1,6 +1,11 @@
 spring:
   application:
     name: config-service
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisReactiveAutoConfiguration
   datasource:
     # POSTGRES_HOST defaults to localhost for the IDE. Compose sets it to postgres.
     # Credentials match .env.example and can be overridden with POSTGRES_DB, POSTGRES_USER, and POSTGRES_PASSWORD.
@@ -22,6 +27,12 @@ admin:
 
 internal:
   token: ${INTERNAL_TOKEN}
+
+config:
+  redis:
+    host: ${REDIS_HOST:localhost}
+    port: ${REDIS_PORT:6379}
+    password: ${REDIS_PASSWORD:}
 
 server:
   port: 8081

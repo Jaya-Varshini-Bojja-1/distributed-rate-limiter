@@ -12,7 +12,7 @@
 
     <artifactId>gateway</artifactId>
     <name>gateway</name>
-    <description>API Gateway request path and snapshot refresh (Milestones 5–6)</description>
+    <description>API Gateway request path, snapshot refresh, and best-effort metrics</description>
 
     <dependencies>
         <dependency>

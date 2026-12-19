@@ -224,7 +224,7 @@ class SnapshotRefreshTest {
 
     @Test
     void pollingWithoutAnInternalTokenFailsStartup() {
-        GatewayProperties enabled = new GatewayProperties(null, null, null, "http://localhost:8081", null, null);
+        GatewayProperties enabled = new GatewayProperties(null, null, null, "http://localhost:8081", null, null, null);
         IllegalStateException failure = assertThrows(IllegalStateException.class, () -> new SnapshotRefreshScheduler(
                 enabled, new SnapshotHolder(), JSON, Clock.systemUTC()));
         assertEquals("INTERNAL_TOKEN is required", failure.getMessage());
@@ -235,6 +235,7 @@ class SnapshotRefreshTest {
                 null,
                 "http://localhost:8081",
                 new GatewayProperties.Snapshot(false, null, null, null, null, null, null, null),
+                null,
                 null);
         SnapshotRefreshScheduler scheduler = new SnapshotRefreshScheduler(
                 disabled, new SnapshotHolder(), JSON, Clock.systemUTC());

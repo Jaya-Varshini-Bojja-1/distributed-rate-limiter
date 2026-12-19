@@ -38,6 +38,8 @@ gateway:
     startup-min: 1s
     startup-max: 30s
     stale-after: 5m
+  metrics:
+    flush-interval: 5s
 
 management:
   endpoints:

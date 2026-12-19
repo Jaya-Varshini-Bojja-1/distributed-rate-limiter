@@ -327,7 +327,7 @@ The admin API requires a session. `POST /login` accepts form fields `username` a
 
 **Verification notes (2026-12-19)**
 
-`curl` 8.18.0 is present in `eclipse-temurin:21-jre`, so the Java healthchecks use `curl` rather than Bash `/dev/tcp`. `cd dashboard && npm test`: 8 passed. `./mvnw test` and `./mvnw verify`: **BUILD SUCCESS**, with the same module counts as the testing table in [README.md](README.md). `docker compose config --no-env-resolution` for the full-stack file and for the infra override does not print `ADMIN_PASSWORD_BCRYPT` or `INTERNAL_TOKEN`. The full-stack file publishes port 80 only. The override adds `5432` and `6379`. `docker compose up -d --build` built the demo, config, gateway, and nginx images. Postgres, Redis, demo, config, and gateway reported healthy, and nginx published `0.0.0.0:80`. `ADMIN_PASSWORD=change-me infrastructure/docker/smoke-login.sh` printed `smoke-login: ok`.
+`curl` 8.18.0 is present in `eclipse-temurin:21-jre`, so the Java healthchecks use `curl` rather than Bash `/dev/tcp`. `cd dashboard && npm test`: 8 passed. `./mvnw test` and `./mvnw verify`: **BUILD SUCCESS**. Those commands recorded snapshot-api 0 unit / 0 IT, rate-limiter-core 10 unit / 12 IT, config-service 18 unit / 25 IT, gateway 44 unit / 7 IT, and demo-service 17 unit / 0 IT. The testing table in [README.md](README.md) now shows the Milestone 9 counts. `docker compose config --no-env-resolution` for the full-stack file and for the infra override does not print `ADMIN_PASSWORD_BCRYPT` or `INTERNAL_TOKEN`. The full-stack file publishes port 80 only. The override adds `5432` and `6379`. `docker compose up -d --build` built the demo, config, gateway, and nginx images. Postgres, Redis, demo, config, and gateway reported healthy, and nginx published `0.0.0.0:80`. `ADMIN_PASSWORD=change-me infrastructure/docker/smoke-login.sh` printed `smoke-login: ok`.
 
 The manual browser walkthrough at `http://localhost/` was completed successfully on 2026-12-19. All 10 checks passed: login, plan create and edit, policy create and edit, stale policy version `409` `POLICY_VERSION_CONFLICT`, client creation, one-time API key display, key revocation, client suspension, logout back to `/`, and opening `/plans` while logged out returning to the login screen.
 
@@ -341,19 +341,41 @@ The manual browser walkthrough at `http://localhost/` was completed successfully
 
 **Implementation tasks**
 
-- [ ] Micrometer counters; flush deltas to `rl:metrics:*` about every 5 s
-- [ ] Metrics failures never affect `tryConsume`
-- [ ] Admin metrics endpoints
-- [ ] Snapshot age via logs/Actuator only (Redis ages optional in Milestone 10)
+- [x] Micrometer counters; flush deltas to `rl:metrics:*` about every 5 s
+- [x] Metrics failures never affect `tryConsume`
+- [x] Admin metrics endpoints
+- [x] Snapshot age via logs/Actuator only (Redis ages optional in Milestone 10)
 
 **Required tests**
 
-- [ ] Happy-path flush; metrics Redis failure does not change allow/deny
-- [ ] Do **not** claim exactly-once delivery
+- [x] Happy-path flush; metrics Redis failure does not change allow/deny
+- [x] Do **not** claim exactly-once delivery
 
-**Completion criteria.** Dashboard can read Redis metric hashes.
+**Completion criteria.** The dashboard reads metrics through the authenticated Configuration Service admin API, not directly from Redis.
 
 **Interview checkpoints.** Cardinality; lost-ACK double-count.
+
+**Verification notes (2026-12-19)**
+
+`./mvnw test` and `./mvnw verify`: **BUILD SUCCESS**. `cd dashboard && npm test`: 9 passed. The metrics screen was not verified in a browser.
+
+Counts from that verify:
+
+| Module | Unit tests | Integration tests |
+|---|---|---|
+| snapshot-api | 0 | 0 |
+| rate-limiter-core | 15 | 14 |
+| config-service | 20 | 29 |
+| gateway | 49 | 7 |
+| demo-service | 17 | 0 |
+
+The gateway keeps allowed, denied, and fail-open deltas in memory and flushes them about every 5 seconds on a Redis connection that is separate from `tryConsume`. The hashes are `rl:metrics:allowed`, `rl:metrics:denied`, and `rl:metrics:fail_open`. Allowed and denied fields are policy ids. Fail-open uses the field `total`. A successful flush sets a 24-hour TTL on all three keys. An empty buffer does not call Redis.
+
+A failed flush restores the captured deltas for the next attempt. If Redis applies an increment and the reply is lost, the retry can double-count. A gateway crash can drop deltas that have not been flushed. These counts are best-effort. They are not exactly-once, and they are not an audit log.
+
+Recording happens only after a real consume result. Authentication failures, a missing snapshot, a missing policy, and a rate-limiter contract failure are not counted. Fail-open does not increment allowed. A metrics failure does not change authentication, the rate-limit decision, headers, or forwarding.
+
+`GET /api/v1/admin/metrics/summary` and `GET /api/v1/admin/metrics/policies` require the existing admin session. The dashboard reads those Configuration Service endpoints. It does not read Redis or the gateway. `config-service` does not depend on `rate-limiter-core`. Snapshot age stays on the existing health indicator. Redis snapshot-age keys, a second gateway, k6, and TLS remain later milestones.
 
 ---
 

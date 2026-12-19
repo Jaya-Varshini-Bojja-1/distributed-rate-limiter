@@ -1,5 +1,6 @@
 package com.ratelimiter.config.policy;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -7,6 +8,7 @@ import com.ratelimiter.config.snapshot.EnabledPolicyRow;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface RateLimitPolicyRepository extends JpaRepository<RateLimitPolicy, Long> {
 
@@ -24,6 +26,14 @@ public interface RateLimitPolicyRepository extends JpaRepository<RateLimitPolicy
     List<RateLimitPolicy> findByPlan_IdOrderByIdAsc(Long planId);
 
     Optional<RateLimitPolicy> findByIdAndPlan_Id(Long id, Long planId);
+
+    @Query("""
+            select policy
+            from RateLimitPolicy policy
+            join fetch policy.plan
+            where policy.id in :ids
+            """)
+    List<RateLimitPolicy> findWithPlanByIdIn(@Param("ids") Collection<Long> ids);
 
     Optional<RateLimitPolicy> findByPlan_IdAndPathPatternAndHttpMethod(
             Long planId,

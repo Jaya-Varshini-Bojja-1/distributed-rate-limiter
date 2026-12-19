@@ -11,7 +11,8 @@ public record GatewayProperties(
         Http http,
         String configBaseUrl,
         Snapshot snapshot,
-        String internalToken) {
+        String internalToken,
+        Metrics metrics) {
 
     public GatewayProperties {
         if (redis == null) {
@@ -31,6 +32,9 @@ public record GatewayProperties(
         }
         if (internalToken != null && internalToken.isBlank()) {
             internalToken = null;
+        }
+        if (metrics == null) {
+            metrics = new Metrics(null);
         }
     }
 
@@ -79,6 +83,18 @@ public record GatewayProperties(
             }
             if (staleAfter == null) {
                 staleAfter = Duration.ofMinutes(5);
+            }
+        }
+    }
+
+    /**
+     * How often unsynced metric deltas are flushed. The default is 5 seconds.
+     */
+    public record Metrics(Duration flushInterval) {
+
+        public Metrics {
+            if (flushInterval == null || flushInterval.isZero() || flushInterval.isNegative()) {
+                flushInterval = Duration.ofSeconds(5);
             }
         }
     }

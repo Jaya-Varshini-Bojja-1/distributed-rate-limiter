@@ -7,6 +7,7 @@ import com.ratelimiter.gateway.auth.ApiKeys;
 import com.ratelimiter.gateway.error.BackendFailures;
 import com.ratelimiter.gateway.error.GatewayProblems;
 import com.ratelimiter.gateway.http.RateLimitHeaders;
+import com.ratelimiter.gateway.metrics.GatewayMetrics;
 import com.ratelimiter.gateway.snapshot.SnapshotHolder;
 import com.ratelimiter.gateway.snapshot.SnapshotView;
 import com.ratelimiter.gateway.web.GatewayHeaders;
@@ -31,11 +32,17 @@ public class GatewayRequestFilter implements HandlerFilterFunction<ServerRespons
     private final SnapshotHolder snapshots;
     private final RateLimiter rateLimiter;
     private final GatewayProblems problems;
+    private final GatewayMetrics metrics;
 
-    public GatewayRequestFilter(SnapshotHolder snapshots, RateLimiter rateLimiter, GatewayProblems problems) {
+    public GatewayRequestFilter(
+            SnapshotHolder snapshots,
+            RateLimiter rateLimiter,
+            GatewayProblems problems,
+            GatewayMetrics metrics) {
         this.snapshots = snapshots;
         this.rateLimiter = rateLimiter;
         this.problems = problems;
+        this.metrics = metrics;
     }
 
     @Override
@@ -82,14 +89,18 @@ public class GatewayRequestFilter implements HandlerFilterFunction<ServerRespons
             return problems.internal(request);
         }
         if (result.outcome() == Outcome.DENIED) {
+            record(result.outcome(), policy.policyId());
             return problems.tooManyRequests(request, result);
         }
         if (result.outcome() == Outcome.UNAVAILABLE) {
+            record(result.outcome(), policy.policyId());
             log.warn(
                     "Rate limit unavailable requestId={} clientId={} policyId={}",
                     RequestIds.current(),
                     client.clientId(),
                     policy.policyId());
+        } else if (result.outcome() == Outcome.ALLOWED) {
+            record(result.outcome(), policy.policyId());
         }
         String requestId = RequestIds.current();
         long clientId = client.clientId();
@@ -118,6 +129,14 @@ public class GatewayRequestFilter implements HandlerFilterFunction<ServerRespons
                 throw runtime;
             }
             throw new IllegalStateException(exception);
+        }
+    }
+
+    private void record(Outcome outcome, long policyId) {
+        try {
+            metrics.record(outcome, policyId);
+        } catch (RuntimeException exception) {
+            log.warn("Metrics recording failed: {}", exception.toString());
         }
     }
 }

@@ -12,7 +12,7 @@
 
     <artifactId>rate-limiter-core</artifactId>
     <name>rate-limiter-core</name>
-    <description>Token Bucket and Redis Lua implementation (Milestone 3)</description>
+    <description>Token Bucket, Redis Lua, and the best-effort metrics buffer</description>
 
     <!--
       Library module. Redis and Lettuce are optional so they stay off the gateway
