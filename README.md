@@ -2,7 +2,7 @@
 
 A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce per-client API rate limits across multiple gateway instances using a **Token Bucket** stored in Redis and evaluated atomically with a Lua script.
 
-**Current status:** Milestone 7 — admin and internal API security. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds and sends `X-Internal-Token`. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The admin API requires a session and CSRF. The dashboard and deployment are **planned, not implemented**.
+**Current status:** Milestone 8 — React dashboard and nginx. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds and sends `X-Internal-Token`. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The admin API requires a session and CSRF. nginx serves the dashboard at `/` and publishes port 80. Exact `/login` and `/logout`, plus `/api/v1/admin/`, go to the Configuration Service. Other `/api/` paths go to the single gateway. `/internal/` and `/actuator/` are not proxied. Metrics, a second gateway, and TLS are **planned, not implemented**.
 
 | Area | Status |
 |---|---|
@@ -13,10 +13,11 @@ A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce 
 | Admin API on `config-service` | Implemented (Milestone 1) and protected by a session and CSRF (Milestone 7). Do not expose it publicly |
 | `GET /internal/v1/snapshot` and ETag | Implemented (Milestone 2). Requires `X-Internal-Token` (Milestone 7) |
 | Token Bucket / Redis Lua | Implemented in `rate-limiter-core` (Milestone 3) and enforced by the gateway (Milestone 5) |
-| Demo service orders API | Implemented (Milestone 4). In memory on port 8082. Not in Compose. The gateway forwards `/api/**` to it |
+| Demo service orders API | Implemented (Milestone 4). In memory. Full-stack Compose runs it on the backend network with no published port. The gateway forwards `/api/**` to it |
 | Gateway request path, snapshot refresh, and readiness | Implemented (Milestones 5–6) |
 | Admin session, CSRF, and internal snapshot token | Implemented (Milestone 7) |
-| Dashboard, metrics, two-gateway load test, EC2 | Planned (Milestones 8–11) |
+| React dashboard and nginx on port 80 | Implemented (Milestone 8). Login screen is `/`. TLS is still Milestone 11 |
+| Metrics, two-gateway load test, EC2 | Planned (Milestones 9–11) |
 
 ---
 
@@ -48,22 +49,17 @@ API clients will send requests through an API gateway with an `X-API-Key` header
 
 ## Architecture
 
-**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, and the gateway request path with snapshot refresh. The admin API requires a session and CSRF. The snapshot endpoint requires `X-Internal-Token`. PostgreSQL and Redis stay on a private Docker network. The gateway polls the Configuration Service, validates the whole snapshot before replacing it, and forwards `/api/**` after an API-key and Token Bucket check.
-
-**Planned runtime:**
+**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, the gateway request path with snapshot refresh, and a same-origin dashboard behind nginx. The admin API requires a session and CSRF. The snapshot endpoint requires `X-Internal-Token` and is not reachable through nginx. PostgreSQL and Redis stay on the backend Docker network. The gateway polls the Configuration Service, validates the whole snapshot before replacing it, and forwards `/api/**` after an API-key and Token Bucket check. A second gateway is still Milestone 10.
 
 ```mermaid
 flowchart LR
     Client --> Nginx[nginx]
+    Browser --> Nginx
     Nginx --> GW1[Gateway instance 1]
-    Nginx --> GW2[Gateway instance 2]
-    Dashboard[React dashboard] --> Config[Configuration Service]
+    Nginx --> Config[Configuration Service]
     GW1 --> Redis[(Redis token buckets)]
-    GW2 --> Redis
-    Config --> Redis
     Config --> PG[(PostgreSQL)]
     GW1 --> Demo[Demo service]
-    GW2 --> Demo
 ```
 
 ### Component responsibilities
@@ -74,11 +70,11 @@ flowchart LR
 | **rate-limiter-core** | Redis Lua Token Bucket library used by the gateway | Implemented (Milestone 3) and called by the gateway |
 | **Configuration Service** | Admin CRUD, PostgreSQL, and the snapshot endpoint | Admin API and snapshot endpoint implemented |
 | **snapshot-api** | Shared snapshot records (no Redis / HTTP) | Records implemented |
-| **Demo service** | In-memory orders API the gateway forwards to | Implemented (Milestone 4). No rate limiting. Not in Compose |
+| **Demo service** | In-memory orders API the gateway forwards to | Implemented (Milestone 4). No rate limiting. Full-stack Compose runs it with no published port |
 | **PostgreSQL 16** | Durable plans, clients, keys, policies | Schema applied by Flyway when `config-service` starts |
-| **Redis 7** | Token buckets and later metrics | Bucket library implemented. Metrics are still Milestone 9. Compose Redis is local infra only |
-| **React dashboard** | Admin UI | Placeholder directory |
-| **nginx** | TLS, same-origin admin, public `/api/` | Placeholder directory |
+| **Redis 7** | Token buckets and later metrics | Bucket library implemented. Metrics are still Milestone 9. Compose Redis has no published port in the full-stack file |
+| **React dashboard** | Admin UI for plans, policies, clients, and API keys | Implemented (Milestone 8). The metrics screen is a static stub |
+| **nginx** | Same-origin admin UI and public `/api/` | Implemented on port 80 (Milestone 8). TLS is Milestone 11 |
 
 ### Request flow
 
@@ -112,9 +108,9 @@ The gateway does **not** query PostgreSQL. It polls `GET /internal/v1/snapshot` 
 | **Spring Cloud Gateway Server MVC** | Servlet / thread-per-request gateway (`spring-cloud-starter-gateway-server-webmvc`), not the reactive WebFlux gateway |
 | **PostgreSQL 16** | Source of truth for configuration |
 | **Redis 7** | Shared, atomic limiter state (`TIME` + Lua) |
-| **Docker Compose** | One-command local Postgres and Redis |
-| **React + Vite** | Future admin UI (Milestone 8) |
-| **nginx** | Future TLS and reverse proxy (Milestone 8+) |
+| **Docker Compose** | Local Postgres, Redis, and the full stack behind nginx |
+| **React + Vite** | Admin UI (Milestone 8), JavaScript, same origin as the admin API |
+| **nginx** | Serves the dashboard and reverse-proxies admin and `/api/` traffic. TLS is Milestone 11 |
 | **AWS EC2** | Future single-host deploy (Milestone 11) |
 
 **Intentionally out of scope:** Eureka, Spring Cloud Config Server, Kafka, Kubernetes, Redis Cluster, a separate rate-limiter microservice.
@@ -133,7 +129,7 @@ All of the following are **planned** unless marked implemented.
 - Plans and policies in PostgreSQL — **implemented (Milestone 1)**
 - Admin API for plans, policies, clients, and API keys — **implemented (Milestone 1)** and protected (Milestone 7)
 - Configuration snapshots + `ETag` / `304` — **implemented (Milestone 2)**. Gateway polling, validation, and readiness are implemented (Milestone 6)
-- Admin dashboard — *planned*
+- Admin dashboard — **implemented (Milestone 8)**. The browser talks only to nginx. `/login` stays the Config Service endpoint, and the login screen is `/`
 - Best-effort metrics flushed to Redis — *planned*
 - Maven multi-module + Compose infra — **implemented (Milestone 0)**
 - In-memory demo orders API — **implemented (Milestone 4)**. Gateway forwarding is implemented (Milestone 5)
@@ -188,7 +184,7 @@ Errors use `application/problem+json` with a stable `code` (`VALIDATION_FAILED`,
 
 The snapshot body is configuration only. There is no `generatedAt`. `plans` lists each plan id and code with its enabled policies (`policyId`, `pathPattern`, `httpMethod`, `capacity`, `refillTokens`, `refillPeriodSeconds`). `apiKeys` lists non-revoked keys, including keys of suspended clients, as `keyHash`, `clientId`, `planId`, and `clientStatus`. The `ETag` is a strong quoted SHA-256 of those exact response bytes. Send it back as `If-None-Match` to receive `304` with an empty body when nothing changed.
 
-`demo-service` on port **8082** serves an in-memory orders API. It does not use PostgreSQL, Redis, or the Configuration Service, and Docker Compose does not run it. Orders disappear when the process stops. The gateway forwards `/api/**` to this service after the API-key and rate-limit checks.
+`demo-service` on port **8082** serves an in-memory orders API. It does not use PostgreSQL, Redis, or the Configuration Service. Full-stack Compose runs it on the backend network and does not publish `8082`. Orders disappear when the process stops. The gateway forwards `/api/**` to this service after the API-key and rate-limit checks.
 
 | Method and path | Success |
 |---|---|
@@ -268,6 +264,7 @@ Copy `.env.example` to `.env` and change the passwords.
 | `INTERNAL_TOKEN` | Gateway and config-service shared secret | Yes |
 | `ADMIN_USERNAME` | Admin session username | Yes |
 | `ADMIN_PASSWORD_BCRYPT` | Bcrypt hash of the admin password | Yes |
+| `POSTGRES_HOST` | Postgres hostname. Unset means `localhost` for the IDE. Compose sets `postgres` | Yes, in Compose |
 | `GATEWAY_INSTANCE_ID` | Distinguishes `gw-1` / `gw-2` | Future |
 
 Never commit `.env`. Compose interpolates variables from `--env-file`; it does not hardcode secrets.
@@ -282,7 +279,7 @@ Never commit `.env`. Compose interpolates variables from `--env-file`; it does n
 - Maven Wrapper is committed (`./mvnw`); a local Maven install is optional
 - Docker Desktop (or another Docker Engine + Compose v2)
 - Git
-- Node.js — **future** (dashboard, Milestone 8)
+- Node.js 22 or newer, for the dashboard (`npm test` and `npm run dev`)
 
 If `java` is not on your `PATH`, set `JAVA_HOME` to a JDK 21 installation.
 
@@ -293,7 +290,7 @@ cp .env.example .env
 # Edit the local placeholders. Keep ADMIN_PASSWORD_BCRYPT single-quoted.
 ```
 
-The example admin hash is only the bcrypt hash of the local placeholder password `change-me`. Replace the username, hash, and internal token before any shared or deployed use. Do not put those values in Compose interpolation: a bcrypt hash contains `$`.
+The example admin hash is only the bcrypt hash of the local placeholder password `change-me`. Replace the username, hash, and internal token before any shared or deployed use. Do not put those values in Compose interpolation: a bcrypt hash contains `$`. The Java services read them from `env_file`. Validate Compose with `--no-env-resolution` so `docker compose config` does not inline that file.
 
 ---
 
@@ -303,7 +300,7 @@ Commands below assume the **repository root**.
 
 ### Start PostgreSQL and Redis (IDE-accessible ports)
 
-This uses the **override** file so you can reach `localhost:5432` and `localhost:6379` from IntelliJ / DataGrip / `redis-cli`.
+This uses the **override** file so you can reach `localhost:5432` and `localhost:6379` from IntelliJ / DataGrip / `redis-cli`. The base file also starts nginx on port 80.
 
 ```bash
 docker compose --env-file .env \
@@ -312,27 +309,37 @@ docker compose --env-file .env \
   up -d
 ```
 
-### Start infrastructure without publishing ports
+### Start the full stack
 
-Use this when you only want containers on the Docker network (full-stack style):
+This publishes **port 80 only**. PostgreSQL, Redis, the Configuration Service, the gateway, and the demo service stay off the host. The dashboard is `http://localhost/`. API clients call `http://localhost/api/...`.
 
 ```bash
 docker compose --env-file .env \
   -f infrastructure/docker/docker-compose.yml \
-  up -d
+  up -d --build
 ```
+
+```bash
+ADMIN_PASSWORD=change-me infrastructure/docker/smoke-login.sh
+```
+
+The smoke script uses the documented local placeholder password and does not print it. It checks login, CSRF, a session-protected plans request, and that nginx returns `404` for `/internal/v1/snapshot` and `/actuator/health`.
+
+The IDE override above still publishes `5432` and `6379`. Combined with this file, it also publishes port 80.
 
 ### Validate Compose files
 
+`--no-env-resolution` keeps `ADMIN_PASSWORD_BCRYPT` and `INTERNAL_TOKEN` out of the rendered config.
+
 ```bash
 docker compose --env-file .env \
   -f infrastructure/docker/docker-compose.yml \
-  config
+  config --no-env-resolution
 
 docker compose --env-file .env \
   -f infrastructure/docker/docker-compose.yml \
   -f infrastructure/docker/docker-compose.infra.yml \
-  config
+  config --no-env-resolution
 ```
 
 ### Stop infrastructure
@@ -398,6 +405,21 @@ curl -i -X POST http://localhost:8082/api/orders \
 curl -i http://localhost:8082/api/orders
 ```
 
+### Run the dashboard in development
+
+Start `config-service` on `localhost:8081` first. The Vite server proxies `/api`, `/login`, and `/logout` to that process. The login screen is `http://localhost:5173/`.
+
+```bash
+cd dashboard
+npm install
+npm run dev
+```
+
+```bash
+cd dashboard
+npm test
+```
+
 ---
 
 ## Testing
@@ -406,7 +428,7 @@ curl -i http://localhost:8082/api/orders
 
 `./mvnw test` runs the unit tests in the table below and does not need Docker. `./mvnw verify` runs those unit tests and the integration tests. Docker must be running. `./mvnw -pl config-service test` and `./mvnw -pl gateway test` need `-am` until the sibling SNAPSHOT modules are installed.
 
-Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. The full `./mvnw verify` on 2026-12-19 (Java 21.0.13.0.3) finished with **BUILD SUCCESS**. Every row except config-service is from that run. The config-service row is the later `./mvnw -pl config-service -am verify`: 18 unit tests and 25 integration tests. The earlier full verify had 24 config-service integration tests, before `stateChangeWithValidCsrfAndNoSessionIsUnauthorized`.
+Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. `./mvnw test` and `./mvnw verify` on 2026-12-19, after the Milestone 8 dashboard and nginx files, finished with **BUILD SUCCESS** on Java 21.0.13.0.3. The counts below are from that verify. `cd dashboard && npm test` ran 8 Vitest tests, all passing. `infrastructure/docker/smoke-login.sh` passed against the full stack on port 80.
 
 | Module | Unit tests | Integration tests |
 |---|---|---|
@@ -421,14 +443,14 @@ The five additional Milestone 5 scenarios are under Milestone 5 in [PROJECT_PLAN
 ### Future strategy (approved)
 
 - **Lua is the only production Token Bucket math.** Concurrent `CountDownLatch` tests against real Redis.
-- **Compose smoke suite** and **k6** under `load-tests/` in later milestones.
+- The Milestone 8 login smoke is `infrastructure/docker/smoke-login.sh`. **k6** under `load-tests/` is still Milestone 10.
 - Two-gateway over-admission test is required before claiming “distributed” (Milestone 10).
 
 ---
 
 ## Deployment
 
-**Pending.** Milestone 11 covers TLS at nginx and AWS EC2. There are no deploy scripts or cloud resources in this milestone.
+**Pending.** The full stack listens on HTTP port 80. Milestone 11 covers TLS at nginx and AWS EC2. There are no deploy scripts or cloud resources in this milestone.
 
 ---
 

@@ -1,9 +1,9 @@
-# Full-stack Compose file (Milestone 0: infrastructure only).
-# PostgreSQL and Redis ports are NOT published here.
-# For local IDE access, also apply docker-compose.infra.yml.
+# Full-stack Compose file.
+# Publishes port 80 only. PostgreSQL and Redis stay on the backend network.
+# For local IDE access to PostgreSQL and Redis, also apply docker-compose.infra.yml.
 #
 # From the repository root:
-#   docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up -d
+#   docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up -d --build
 name: distributed-rate-limiter
 
 networks:
@@ -64,3 +64,94 @@ services:
       start_period: 5s
     networks:
       - backend
+
+  demo-service:
+    build:
+      context: ../..
+      dockerfile: demo-service/Dockerfile
+    image: distributed-rate-limiter-demo-service
+    container_name: ratelimiter-demo
+    restart: unless-stopped
+    environment:
+      JAVA_TOOL_OPTIONS: -Xmx256m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:8082/api/orders"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 40s
+    networks:
+      - backend
+
+  config-service:
+    build:
+      context: ../..
+      dockerfile: config-service/Dockerfile
+    image: distributed-rate-limiter-config-service
+    container_name: ratelimiter-config
+    restart: unless-stopped
+    env_file:
+      - ../../.env
+    environment:
+      POSTGRES_HOST: postgres
+      JAVA_TOOL_OPTIONS: -Xmx256m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:8081/login"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 40s
+    networks:
+      - frontend
+      - backend
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: gateway/Dockerfile
+    image: distributed-rate-limiter-gateway
+    container_name: ratelimiter-gateway
+    restart: unless-stopped
+    env_file:
+      - ../../.env
+    environment:
+      REDIS_HOST: redis
+      CONFIG_BASE_URL: http://config-service:8081
+      DEMO_BASE_URL: http://demo-service:8082
+      JAVA_TOOL_OPTIONS: -Xmx256m
+    depends_on:
+      redis:
+        condition: service_healthy
+      config-service:
+        condition: service_healthy
+      demo-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:8080/actuator/health/liveness"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 40s
+    networks:
+      - frontend
+      - backend
+
+  nginx:
+    build:
+      context: ../..
+      dockerfile: nginx/Dockerfile
+    image: distributed-rate-limiter-nginx
+    container_name: ratelimiter-nginx
+    restart: unless-stopped
+    depends_on:
+      config-service:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    ports:
+      - "80:80"
+    networks:
+      - frontend

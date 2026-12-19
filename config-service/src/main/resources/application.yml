@@ -2,9 +2,9 @@ spring:
   application:
     name: config-service
   datasource:
-    # Host port 5432 comes from the Compose infra override. Credentials match .env.example
-    # and can be overridden with POSTGRES_DB, POSTGRES_USER, and POSTGRES_PASSWORD.
-    url: jdbc:postgresql://localhost:5432/${POSTGRES_DB:ratelimiter}
+    # POSTGRES_HOST defaults to localhost for the IDE. Compose sets it to postgres.
+    # Credentials match .env.example and can be overridden with POSTGRES_DB, POSTGRES_USER, and POSTGRES_PASSWORD.
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:5432/${POSTGRES_DB:ratelimiter}
     username: ${POSTGRES_USER:ratelimiter}
     password: ${POSTGRES_PASSWORD:change-me}
   jpa:
