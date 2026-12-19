@@ -312,18 +312,24 @@ The admin API requires a session. `POST /login` accepts form fields `username` a
 
 **Implementation tasks**
 
-- [ ] React + JavaScript + Vite; dev proxy
-- [ ] Production static files in the nginx image
-- [ ] nginx routes; block `/internal` and `/actuator`; `limit_req` on login
-- [ ] Frontend and backend Docker networks
+- [x] React + JavaScript + Vite; dev proxy
+- [x] Production static files in the nginx image
+- [x] nginx routes; block `/internal` and `/actuator`; `limit_req` on login
+- [x] Frontend and backend Docker networks
 
 **Required tests**
 
-- [ ] Thin Compose smoke (login). Browser E2E optional.
+- [x] Thin Compose smoke (login). Browser E2E optional.
 
 **Completion criteria.** Dashboard talks only to the Configuration Service through nginx.
 
 **Interview checkpoints.** Same-origin vs CORS; reverse proxy.
+
+**Verification notes (2026-12-19)**
+
+`curl` 8.18.0 is present in `eclipse-temurin:21-jre`, so the Java healthchecks use `curl` rather than Bash `/dev/tcp`. `cd dashboard && npm test`: 8 passed. `./mvnw test` and `./mvnw verify`: **BUILD SUCCESS**, with the same module counts as the testing table in [README.md](README.md). `docker compose config --no-env-resolution` for the full-stack file and for the infra override does not print `ADMIN_PASSWORD_BCRYPT` or `INTERNAL_TOKEN`. The full-stack file publishes port 80 only. The override adds `5432` and `6379`. `docker compose up -d --build` built the demo, config, gateway, and nginx images. Postgres, Redis, demo, config, and gateway reported healthy, and nginx published `0.0.0.0:80`. `ADMIN_PASSWORD=change-me infrastructure/docker/smoke-login.sh` printed `smoke-login: ok`.
+
+The manual browser walkthrough at `http://localhost/` was completed successfully on 2026-12-19. All 10 checks passed: login, plan create and edit, policy create and edit, stale policy version `409` `POLICY_VERSION_CONFLICT`, client creation, one-time API key display, key revocation, client suspension, logout back to `/`, and opening `/plans` while logged out returning to the login screen.
 
 ---
 
