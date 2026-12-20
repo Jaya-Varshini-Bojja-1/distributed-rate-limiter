@@ -1,6 +1,7 @@
 package com.ratelimiter.config.metrics;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +37,15 @@ public class MetricsQueryService {
     public MetricsSummaryResponse summary() {
         Hashes hashes = read();
         return summarize(hashes.allowed(), hashes.denied(), hashes.failOpen());
+    }
+
+    public List<GatewayMetricResponse> gateways() {
+        try {
+            return gatewayRows(redis.valuesByKey(MetricsKeys.SNAPSHOT_AGE_PREFIX + "*"));
+        } catch (DataAccessException | RedisException exception) {
+            log.error("Metrics storage is unavailable requestId={}", RequestIds.current(), exception);
+            throw unavailable();
+        }
     }
 
     public List<PolicyMetricResponse> policies() {
@@ -101,11 +111,43 @@ public class MetricsQueryService {
                     redis.entries(MetricsKeys.FAIL_OPEN));
         } catch (DataAccessException | RedisException exception) {
             log.error("Metrics storage is unavailable requestId={}", RequestIds.current(), exception);
-            throw new ApiException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    ErrorCodes.INTERNAL_ERROR,
-                    "Metrics are temporarily unavailable.");
+            throw unavailable();
         }
+    }
+
+    static List<GatewayMetricResponse> gatewayRows(Map<String, String> values) {
+        List<GatewayMetricResponse> rows = new ArrayList<>();
+        if (values == null) {
+            return rows;
+        }
+        for (Map.Entry<String, String> entry : values.entrySet()) {
+            String instanceId = instanceId(entry.getKey());
+            Long age = amount(entry.getValue());
+            if (instanceId == null || age == null || age < 0) {
+                continue;
+            }
+            rows.add(new GatewayMetricResponse(instanceId, age));
+        }
+        rows.sort(Comparator.comparing(GatewayMetricResponse::instanceId));
+        return rows;
+    }
+
+    private static ApiException unavailable() {
+        return new ApiException(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                ErrorCodes.INTERNAL_ERROR,
+                "Metrics are temporarily unavailable.");
+    }
+
+    private static String instanceId(String key) {
+        if (key == null || !key.startsWith(MetricsKeys.SNAPSHOT_AGE_PREFIX)) {
+            return null;
+        }
+        String instanceId = key.substring(MetricsKeys.SNAPSHOT_AGE_PREFIX.length());
+        if (instanceId.isBlank()) {
+            return null;
+        }
+        return instanceId;
     }
 
     private Map<Long, PolicyLabel> labels(TreeSet<Long> ids) {

@@ -2,7 +2,7 @@
 
 A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce per-client API rate limits across multiple gateway instances using a **Token Bucket** stored in Redis and evaluated atomically with a Lua script.
 
-**Current status:** Milestone 9 — Best-effort metrics. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds and sends `X-Internal-Token`. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The admin API requires a session and CSRF. nginx serves the dashboard at `/` and publishes port 80. Exact `/login` and `/logout`, plus `/api/v1/admin/`, go to the Configuration Service. Other `/api/` paths go to the single gateway. `/internal/` and `/actuator/` are not proxied. Allowed, denied, and fail-open counts are buffered in the gateway and flushed to Redis. The dashboard reads them from the authenticated Configuration Service admin API. A second gateway and TLS are **planned, not implemented**.
+**Current status:** Milestone 10 — Two gateway instances and k6. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds and sends `X-Internal-Token`. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The admin API requires a session and CSRF. nginx serves the dashboard at `/` and publishes port 80. Exact `/login` and `/logout`, plus `/api/v1/admin/`, go to the Configuration Service. Other `/api/` paths are round-robin across two gateway instances that share one Redis. `/internal/` and `/actuator/` are not proxied. Allowed, denied, and fail-open counts are buffered in each gateway and flushed to Redis. Each gateway also writes its own snapshot age. The dashboard reads metrics through the authenticated Configuration Service admin API. TLS is **planned, not implemented**.
 
 | Area | Status |
 |---|---|
@@ -18,7 +18,8 @@ A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce 
 | Admin session, CSRF, and internal snapshot token | Implemented (Milestone 7) |
 | React dashboard and nginx on port 80 | Implemented (Milestone 8). Login screen is `/`. TLS is still Milestone 11 |
 | Best-effort metrics | Implemented (Milestone 9). Counts can be lost or double-counted. They are not an audit log |
-| Two-gateway load test, EC2 | Planned (Milestones 10–11) |
+| Two gateway instances sharing Redis | Implemented (Milestone 10). nginx round-robin. k6 scripts are in `load-tests/` |
+| EC2 and TLS | Planned (Milestone 11) |
 
 ---
 
@@ -50,24 +51,27 @@ API clients will send requests through an API gateway with an `X-API-Key` header
 
 ## Architecture
 
-**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, the gateway request path with snapshot refresh, best-effort metrics, and a same-origin dashboard behind nginx. The admin API requires a session and CSRF. The snapshot endpoint requires `X-Internal-Token` and is not reachable through nginx. PostgreSQL and Redis stay on the backend Docker network. The gateway polls the Configuration Service, validates the whole snapshot before replacing it, and forwards `/api/**` after an API-key and Token Bucket check. It then records the consume result in memory and flushes those deltas to Redis. The dashboard reads metrics through the authenticated Configuration Service admin API. A second gateway is still Milestone 10.
+**Implemented now:** Configuration Service admin API and `GET /internal/v1/snapshot`, the Redis Lua Token Bucket library, the in-memory demo orders API, two gateway instances with snapshot refresh, best-effort metrics, per-instance snapshot age, and a same-origin dashboard behind nginx. The admin API requires a session and CSRF. The snapshot endpoint requires `X-Internal-Token` and is not reachable through nginx. PostgreSQL and Redis stay on the backend Docker network. Each gateway keeps its own snapshot and polls the Configuration Service. nginx sends `/api/` to both instances. Both use the same Redis bucket per client and policy. Each gateway records consume results in its own memory and flushes those deltas to Redis. The dashboard reads metrics through the authenticated Configuration Service admin API.
 
 ```mermaid
 flowchart LR
     Client --> Nginx[nginx]
     Browser --> Nginx
-    Nginx --> GW1[Gateway instance 1]
+    Nginx --> GW1[Gateway gw-1]
+    Nginx --> GW2[Gateway gw-2]
     Nginx --> Config[Configuration Service]
     GW1 --> Redis[(Redis token buckets and metrics)]
+    GW2 --> Redis
     Config --> PG[(PostgreSQL)]
     GW1 --> Demo[Demo service]
+    GW2 --> Demo
 ```
 
 ### Component responsibilities
 
 | Component | Role | Status |
 |---|---|---|
-| **Gateway** | Authenticate API keys, refresh the snapshot, apply Token Bucket, record best-effort metrics, and forward `/api/**` to the demo service | Request path, snapshot refresh, and metrics flush implemented (Milestones 5–6 and 9) |
+| **Gateway** | Authenticate API keys, refresh the snapshot, apply Token Bucket, record best-effort metrics, publish snapshot age, and forward `/api/**` to the demo service | Two instances, `gw-1` and `gw-2`, share Redis and keep separate snapshots (Milestone 10) |
 | **rate-limiter-core** | Redis Lua Token Bucket and the in-memory metrics delta buffer used by the gateway | Token Bucket implemented (Milestone 3). Metrics buffer implemented (Milestone 9) |
 | **Configuration Service** | Admin CRUD, PostgreSQL, the snapshot endpoint, and admin reads of the Redis metric hashes | Admin API, snapshot endpoint, and metrics reads implemented |
 | **snapshot-api** | Shared snapshot records (no Redis / HTTP) | Records implemented |
@@ -75,7 +79,7 @@ flowchart LR
 | **PostgreSQL 16** | Durable plans, clients, keys, policies | Schema applied by Flyway when `config-service` starts |
 | **Redis 7** | Token buckets and best-effort metric hashes | Bucket library and metric hashes implemented. Compose Redis has no published port in the full-stack file |
 | **React dashboard** | Admin UI for plans, policies, clients, API keys, and metrics | Implemented (Milestone 8). The metrics screen reads the authenticated Configuration Service admin API (Milestone 9) |
-| **nginx** | Same-origin admin UI and public `/api/` | Implemented on port 80 (Milestone 8). TLS is Milestone 11 |
+| **nginx** | Same-origin admin UI and public `/api/` | Implemented on port 80 (Milestone 8). `/api/` round-robin to both gateways (Milestone 10). Access logs include `upstream`. TLS is Milestone 11 |
 
 ### Request flow
 
@@ -91,15 +95,16 @@ The gateway does **not** query PostgreSQL. It polls `GET /internal/v1/snapshot` 
 
 The gateway counts three outcomes after a real Token Bucket result: allowed, denied, and fail-open. It adds each one to an in-memory delta buffer. One background thread flushes that buffer about every 5 seconds (`gateway.metrics.flush-interval`, default 5 seconds). The flush uses its own Redis connection, with the same host, port, password, and 100 ms / 500 ms timeouts as the bucket client. It does not run inside `tryConsume`.
 
-Redis stores three hashes. These are separate from `rl:bucket:<clientId>:<policyId>`.
+Redis stores three counter hashes and one snapshot-age string per gateway. These are separate from `rl:bucket:<clientId>:<policyId>`.
 
 | Key | Fields |
 |---|---|
 | `rl:metrics:allowed` | Policy id. The value is the allowed count flushed for that policy |
 | `rl:metrics:denied` | Policy id. The value is the denied count flushed for that policy |
 | `rl:metrics:fail_open` | One field, `total` |
+| `rl:metrics:snapshot_age:<instanceId>` | One string, the age in seconds. Not a counter |
 
-Allowed and denied are grouped by policy id. Fail-open is the single field `total`. The summary totals for allowed and denied are the sums of those policy fields when the admin API reads them. A successful flush refreshes a 24-hour TTL on all three keys. An empty buffer does not call Redis, so an idle gateway does not refresh that TTL.
+Allowed and denied are grouped by policy id. Fail-open is the single field `total`. Snapshot age is one key per gateway instance. `gw-1` and `gw-2` do not share that key. The value is overwritten with `SET`, and the 24-hour TTL is part of that same command. It is refreshed after a successful snapshot `200` or `304`, and again on every metrics flush, including an empty buffer and a failed delta flush. A failed age write is logged and ignored. It does not change authentication, the rate-limit decision, snapshot refresh, or the delta buffer. No age is written before the first successful refresh. The summary totals for allowed and denied are the sums of those policy fields when the admin API reads them. A successful counter flush refreshes a 24-hour TTL on all three hashes. An empty counter buffer does not refresh those hashes. The snapshot-age write still runs on that flush.
 
 These numbers are best-effort. They are not exactly-once, and they are not an audit log.
 
@@ -111,11 +116,11 @@ Metrics do not affect the request decision. A failure while recording or flushin
 
 The gateway also increments local Micrometer counters for the same three outcomes. The flush reads the in-memory buffer. `/actuator/metrics` is not exposed.
 
-The Configuration Service reads the three hashes for the admin API. It does not depend on `rate-limiter-core`, so it keeps its own copy of the key names. Both the gateway flush and that read use `REDIS_HOST`, `REDIS_PORT`, and `REDIS_PASSWORD`. The IDE default is `localhost:6379`. Full-stack Compose sets the Configuration Service host to `redis`. The Configuration Service still starts when Redis is down. Snapshot age stays on the existing health indicator. Redis snapshot-age keys remain Milestone 10.
+The Configuration Service reads the three hashes for the admin API. It does not depend on `rate-limiter-core`, so it keeps its own copy of the key names. Both the gateway flush and that read use `REDIS_HOST`, `REDIS_PORT`, and `REDIS_PASSWORD`. The IDE default is `localhost:6379`. Full-stack Compose sets the Configuration Service host to `redis`. The Configuration Service still starts when Redis is down. Readiness still reports snapshot age for that process. The Redis key is the cross-instance view.
 
-`GET /api/v1/admin/metrics/summary` returns `allowed`, `denied`, and `failOpen`. `GET /api/v1/admin/metrics/policies` returns one row per numeric policy id, sorted by `policyId`, with `planCode`, `pathPattern`, `httpMethod`, `allowed`, and `denied`. A policy id that is not in PostgreSQL is still returned, and those three metadata fields are null. A non-numeric hash field is ignored. Empty hashes return `200`, zero totals, and an empty policy list. Both calls need the admin session. A GET does not need a CSRF token. If Redis cannot be read, both return `503` `application/problem+json` with `code` `INTERNAL_ERROR` and detail `Metrics are temporarily unavailable.` Other admin routes still succeed.
+`GET /api/v1/admin/metrics/summary` returns `allowed`, `denied`, and `failOpen`. Snapshot age is not included in those totals. `GET /api/v1/admin/metrics/gateways` returns `instanceId` and `snapshotAgeSeconds`, sorted by instance id. A non-numeric value is ignored. An empty scan returns an empty list. `GET /api/v1/admin/metrics/policies` returns one row per numeric policy id, sorted by `policyId`, with `planCode`, `pathPattern`, `httpMethod`, `allowed`, and `denied`. A policy id that is not in PostgreSQL is still returned, and those three metadata fields are null. A non-numeric hash field is ignored. Empty hashes return `200`, zero totals, and an empty policy list. All three calls need the admin session. A GET does not need a CSRF token. If Redis cannot be read, all three return `503` `application/problem+json` with `code` `INTERNAL_ERROR` and detail `Metrics are temporarily unavailable.` Other admin routes still succeed.
 
-The dashboard metrics screen calls those two Configuration Service endpoints through the same session as the rest of the admin UI. It does not read Redis, and it does not call the gateway for metrics.
+The dashboard metrics screen calls those Configuration Service endpoints through the same session as the rest of the admin UI. It shows the global totals, the policy rows, and each gateway's snapshot age. It does not read Redis, and it does not call the gateway for metrics.
 
 ### Maven modules
 
@@ -155,7 +160,7 @@ All of the following are **planned** unless marked implemented.
 
 - Token Bucket rate limiting with lazy refill — **implemented in `rate-limiter-core` (Milestone 3) and enforced by the gateway (Milestone 5)**
 - Atomic Redis Lua (`EVALSHA`, write on allow only) — **implemented in `rate-limiter-core` (Milestone 3)**
-- Two gateway instances sharing Redis — *planned* (Milestone 10)
+- Two gateway instances sharing Redis — **implemented (Milestone 10)**
 - API-key authentication (`X-API-Key`, SHA-256 stored) — **implemented on the gateway (Milestone 5)**
 - Admin session login, CSRF, and `X-Internal-Token` — **implemented (Milestone 7)**
 - Plans and policies in PostgreSQL — **implemented (Milestone 1)**
@@ -299,7 +304,7 @@ Copy `.env.example` to `.env` and change the passwords.
 | `ADMIN_USERNAME` | Admin session username | Yes |
 | `ADMIN_PASSWORD_BCRYPT` | Bcrypt hash of the admin password | Yes |
 | `POSTGRES_HOST` | Postgres hostname. Unset means `localhost` for the IDE. Compose sets `postgres` | Yes, in Compose |
-| `GATEWAY_INSTANCE_ID` | Distinguishes `gw-1` / `gw-2` | Future |
+| `GATEWAY_INSTANCE_ID` | Distinguishes `gw-1` / `gw-2` in the snapshot-age key and readiness details | Yes. Compose sets it per service. An unset IDE process defaults to `gw-1` |
 
 Never commit `.env`. Compose interpolates variables from `--env-file`; it does not hardcode secrets.
 
@@ -345,7 +350,7 @@ docker compose --env-file .env \
 
 ### Start the full stack
 
-This publishes **port 80 only**. PostgreSQL, Redis, the Configuration Service, the gateway, and the demo service stay off the host. The dashboard is `http://localhost/`. API clients call `http://localhost/api/...`.
+This publishes **port 80 only**. PostgreSQL, Redis, the Configuration Service, both gateways, and the demo service stay off the host. The dashboard is `http://localhost/`. API clients call `http://localhost/api/...`. nginx round-robin sends `/api/` to `gateway` (`GATEWAY_INSTANCE_ID=gw-1`) and `gateway-2` (`GATEWAY_INSTANCE_ID=gw-2`). Both use the same Redis. Leave `GATEWAY_INSTANCE_ID` unset in `.env`. Compose sets a different id on each service.
 
 ```bash
 docker compose --env-file .env \
@@ -358,6 +363,43 @@ ADMIN_PASSWORD=change-me infrastructure/docker/smoke-login.sh
 ```
 
 The smoke script uses the documented local placeholder password and does not print it. It checks login, CSRF, a session-protected plans request, and that nginx returns `404` for `/internal/v1/snapshot` and `/actuator/health`.
+
+```bash
+infrastructure/docker/smoke-gateways.sh
+```
+
+That script checks liveness and readiness inside both gateway containers, expects `instanceId` `gw-1` and `gw-2`, and checks the same nginx `404`s. It does not print secrets.
+
+### k6
+
+Install [k6](https://k6.io/) and run it on the host against `http://127.0.0.1`. The scripts do not contain expected latency numbers. `load-tests/prepare.sh` logs in, creates a plan whose default policy is capacity 20, refill 1 token, period 86400 seconds, creates one client and API key, waits 15 seconds for both gateways to refresh, and prints `API_KEY`, `CLIENT_ID`, and `CAPACITY`. It does not write the key to disk.
+
+```bash
+ADMIN_PASSWORD=change-me load-tests/prepare.sh
+# export the printed API_KEY and CAPACITY, then:
+k6 run --include-system-env-vars load-tests/burst.js
+k6 run --include-system-env-vars load-tests/deny-storm.js
+k6 run --include-system-env-vars load-tests/latency.js
+API_KEY="$API_KEY" load-tests/run-fail-open.sh
+```
+
+`burst.js` sends `CAPACITY * 2` concurrent `POST /api/orders` calls. It passes when every status is `201` or `429`, the `201` count equals `CAPACITY`, and the `429` count equals `CAPACITY`. `deny-storm.js` then expects every request to be `429`. Compare demo order counts around those runs with `docker exec ratelimiter-demo curl -fsS http://127.0.0.1:8082/api/orders`. The increase should equal the `201` count, and the deny storm should add no orders.
+
+`latency.js` sends about 20 requests per second for 15 seconds and prints latency. It has no pass/fail threshold. `run-fail-open.sh` stops Redis, checks that the valid key is forwarded and an invalid key is `401`, then starts Redis again. A non-zero k6 status, SIGINT, or SIGTERM still attempts that start. The k6 or signal status is kept when Redis does start. SIGKILL cannot be trapped. If the script is killed that way, start Redis with `docker compose --env-file .env -f infrastructure/docker/docker-compose.yml start redis`.
+
+nginx access logs include `upstream=$upstream_addr`. After a burst, both gateway addresses should appear. `docker inspect` shows which address belongs to `ratelimiter-gateway` and `ratelimiter-gateway-2`.
+
+If k6 is not installed, the same scripts run in the Grafana k6 image on the Compose frontend network:
+
+```bash
+docker run --rm --network distributed-rate-limiter_frontend \
+  --env-file /path/to/env-with-API_KEY \
+  -e BASE_URL=http://nginx \
+  -v "$PWD/load-tests:/scripts:ro" \
+  grafana/k6:2.4.0 run --include-system-env-vars /scripts/burst.js
+```
+
+`--include-system-env-vars` is what gives the script those container variables through `__ENV`. The env file must contain `API_KEY`. `burst.js` also needs `CAPACITY`. Use the same `docker run` form for `deny-storm.js`, `latency.js`, and `fail-open.js`; those three need `API_KEY` and do not need `CAPACITY`. Do not commit the env file. The Docker command does not stop Redis. `run-fail-open.sh` is the host command that does.
 
 The IDE override above still publishes `5432` and `6379`. Combined with this file, it also publishes port 80.
 
@@ -462,14 +504,14 @@ npm test
 
 `./mvnw test` runs the unit tests in the table below and does not need Docker. `./mvnw verify` runs those unit tests and the integration tests. Docker must be running. `./mvnw -pl config-service test` and `./mvnw -pl gateway test` need `-am` until the sibling SNAPSHOT modules are installed.
 
-Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. `./mvnw test` and `./mvnw verify` on 2026-12-19, after the Milestone 9 metrics files, finished with **BUILD SUCCESS**. The counts below are from that verify. `cd dashboard && npm test` ran 9 Vitest tests, all passing. The metrics screen was not verified in a browser.
+Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. `./mvnw test` and `./mvnw verify` on 2026-12-20, after the Milestone 10 gateway files, finished with **BUILD SUCCESS**. The counts below are from that verify. `cd dashboard && npm test` ran 9 Vitest tests, all passing.
 
 | Module | Unit tests | Integration tests |
 |---|---|---|
 | snapshot-api | 0 | 0 |
 | rate-limiter-core | 15 | 14 |
-| config-service | 20 | 29 |
-| gateway | 49 | 7 |
+| config-service | 21 | 29 |
+| gateway | 56 | 9 |
 | demo-service | 17 | 0 |
 
 The five additional Milestone 5 scenarios are under Milestone 5 in [PROJECT_PLAN.md](PROJECT_PLAN.md). The Milestone 6 refresh, validation, and readiness scenarios are under Milestone 6. Milestone 9 added the in-memory buffer tests, the Redis 7 flush tests, the gateway recording tests, and the Configuration Service metrics API tests, including a stopped Redis container. Those flush tests do not treat a lost Redis reply as exactly-once.
@@ -477,8 +519,8 @@ The five additional Milestone 5 scenarios are under Milestone 5 in [PROJECT_PLAN
 ### Future strategy (approved)
 
 - **Lua is the only production Token Bucket math.** Concurrent `CountDownLatch` tests against real Redis.
-- The Milestone 8 login smoke is `infrastructure/docker/smoke-login.sh`. **k6** under `load-tests/` is still Milestone 10.
-- Two-gateway over-admission test is required before claiming “distributed” (Milestone 10).
+- The Milestone 8 login smoke is `infrastructure/docker/smoke-login.sh`. The Milestone 10 gateway smoke is `infrastructure/docker/smoke-gateways.sh`.
+- k6 scripts live under `load-tests/`. The two-gateway over-admission run on 2026-12-20 is recorded under Milestone 10 in [PROJECT_PLAN.md](PROJECT_PLAN.md). Those numbers are that run, not a target for later runs.
 
 ---
 

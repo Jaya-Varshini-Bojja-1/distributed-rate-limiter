@@ -7,6 +7,7 @@ import Problem from "../components/Problem";
 export default function Metrics() {
   const [summary, setSummary] = useState(null);
   const [policies, setPolicies] = useState([]);
+  const [gateways, setGateways] = useState([]);
   const [error, setError] = useState(null);
 
   useEffect(() => {
@@ -14,11 +15,13 @@ export default function Metrics() {
     Promise.all([
       adminRequest("/api/v1/admin/metrics/summary"),
       adminRequest("/api/v1/admin/metrics/policies"),
+      adminRequest("/api/v1/admin/metrics/gateways"),
     ])
-      .then(([nextSummary, nextPolicies]) => {
+      .then(([nextSummary, nextPolicies, nextGateways]) => {
         if (!cancelled) {
           setSummary(nextSummary);
           setPolicies(nextPolicies);
+          setGateways(nextGateways);
         }
       })
       .catch((loadError) => {
@@ -42,6 +45,12 @@ export default function Metrics() {
           <li>Fail-open: {summary.failOpen}</li>
         </ul>
       ) : null}
+      <h2>Snapshot age</h2>
+      <ul>
+        {gateways.map((row) => (
+          <li key={row.instanceId}>{row.instanceId}: {row.snapshotAgeSeconds}s</li>
+        ))}
+      </ul>
       <table>
         <thead>
           <tr>

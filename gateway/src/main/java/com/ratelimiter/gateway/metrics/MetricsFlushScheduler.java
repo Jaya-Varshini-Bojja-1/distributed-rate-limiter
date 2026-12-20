@@ -16,7 +16,8 @@ import org.springframework.beans.factory.DisposableBean;
 
 /**
  * One non-daemon thread. Flushes do not overlap. A flush failure stays on this thread
- * and does not change rate-limit decisions.
+ * and does not change rate-limit decisions. Snapshot age is published after every flush,
+ * including an empty buffer and a failed delta flush.
  */
 public final class MetricsFlushScheduler implements DisposableBean {
 
@@ -24,11 +25,16 @@ public final class MetricsFlushScheduler implements DisposableBean {
 
     private final MetricsDeltaBuffer buffer;
     private final MetricsSink sink;
+    private final SnapshotAgePublisher snapshotAge;
     private final MetricsFlusher flusher = new MetricsFlusher();
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final ScheduledExecutorService executor;
 
-    public MetricsFlushScheduler(MetricsDeltaBuffer buffer, MetricsSink sink, Duration interval) {
+    public MetricsFlushScheduler(
+            MetricsDeltaBuffer buffer,
+            MetricsSink sink,
+            Duration interval,
+            SnapshotAgePublisher snapshotAge) {
         if (buffer == null) {
             throw new IllegalArgumentException("buffer is required");
         }
@@ -38,8 +44,12 @@ public final class MetricsFlushScheduler implements DisposableBean {
         if (interval == null || interval.isZero() || interval.isNegative()) {
             throw new IllegalArgumentException("interval must be positive");
         }
+        if (snapshotAge == null) {
+            throw new IllegalArgumentException("snapshotAge is required");
+        }
         this.buffer = buffer;
         this.sink = sink;
+        this.snapshotAge = snapshotAge;
         this.executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "metrics-flush");
             thread.setDaemon(false);
@@ -70,6 +80,16 @@ public final class MetricsFlushScheduler implements DisposableBean {
             flusher.flush(buffer, sink);
         } catch (RuntimeException exception) {
             log.warn("Metrics flush failed: {}", exception.toString());
+        } finally {
+            publishAge();
+        }
+    }
+
+    private void publishAge() {
+        try {
+            snapshotAge.publish();
+        } catch (RuntimeException exception) {
+            log.warn("Snapshot age publish failed: {}", exception.toString());
         }
     }
 }

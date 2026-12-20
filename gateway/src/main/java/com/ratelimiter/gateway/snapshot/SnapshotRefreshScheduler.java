@@ -32,11 +32,26 @@ public final class SnapshotRefreshScheduler implements DisposableBean {
     private final RefreshSchedule schedule;
     private final ScheduledExecutorService executor;
     private final Duration readTimeout;
+    private final Runnable afterSuccessfulRefresh;
     private ScheduledFuture<?> pending;
     private boolean accepted;
     private int startupFailures;
 
-    public SnapshotRefreshScheduler(GatewayProperties properties, SnapshotHolder holder, ObjectMapper mapper, Clock clock) {
+    public SnapshotRefreshScheduler(
+            GatewayProperties properties,
+            SnapshotHolder holder,
+            ObjectMapper mapper,
+            Clock clock) {
+        this(properties, holder, mapper, clock, null);
+    }
+
+    public SnapshotRefreshScheduler(
+            GatewayProperties properties,
+            SnapshotHolder holder,
+            ObjectMapper mapper,
+            Clock clock,
+            Runnable afterSuccessfulRefresh) {
+        this.afterSuccessfulRefresh = afterSuccessfulRefresh;
         GatewayProperties.Snapshot snapshot = properties.snapshot();
         this.readTimeout = snapshot.readTimeout();
         this.schedule = new RefreshSchedule(
@@ -124,9 +139,21 @@ public final class SnapshotRefreshScheduler implements DisposableBean {
         if (ok) {
             accepted = true;
             startupFailures = 0;
+            notifyRefreshSuccess();
         } else if (!accepted) {
             startupFailures++;
         }
         arm(schedule.nextDelay(accepted, startupFailures, ThreadLocalRandom.current()));
+    }
+
+    private void notifyRefreshSuccess() {
+        if (afterSuccessfulRefresh == null) {
+            return;
+        }
+        try {
+            afterSuccessfulRefresh.run();
+        } catch (RuntimeException exception) {
+            log.warn("Snapshot age publish failed: {}", exception.toString());
+        }
     }
 }

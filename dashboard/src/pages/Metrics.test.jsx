@@ -9,6 +9,12 @@ describe("Metrics", () => {
       if (String(url).endsWith("/summary")) {
         return json({ allowed: 4, denied: 2, failOpen: 1 });
       }
+      if (String(url).endsWith("/gateways")) {
+        return json([
+          { instanceId: "gw-1", snapshotAgeSeconds: 8 },
+          { instanceId: "gw-2", snapshotAgeSeconds: 11 },
+        ]);
+      }
       return json([
         {
           policyId: 9,
@@ -26,6 +32,8 @@ describe("Metrics", () => {
     expect(await screen.findByText("Allowed: 4")).toBeInTheDocument();
     expect(screen.getByText("Denied: 2")).toBeInTheDocument();
     expect(screen.getByText("Fail-open: 1")).toBeInTheDocument();
+    expect(screen.getByText("gw-1: 8s")).toBeInTheDocument();
+    expect(screen.getByText("gw-2: 11s")).toBeInTheDocument();
     expect(screen.getByText("FREE")).toBeInTheDocument();
     expect(screen.getByText("/**")).toBeInTheDocument();
     vi.unstubAllGlobals();

@@ -327,7 +327,7 @@ The admin API requires a session. `POST /login` accepts form fields `username` a
 
 **Verification notes (2026-12-19)**
 
-`curl` 8.18.0 is present in `eclipse-temurin:21-jre`, so the Java healthchecks use `curl` rather than Bash `/dev/tcp`. `cd dashboard && npm test`: 8 passed. `./mvnw test` and `./mvnw verify`: **BUILD SUCCESS**. Those commands recorded snapshot-api 0 unit / 0 IT, rate-limiter-core 10 unit / 12 IT, config-service 18 unit / 25 IT, gateway 44 unit / 7 IT, and demo-service 17 unit / 0 IT. The testing table in [README.md](README.md) now shows the Milestone 9 counts. `docker compose config --no-env-resolution` for the full-stack file and for the infra override does not print `ADMIN_PASSWORD_BCRYPT` or `INTERNAL_TOKEN`. The full-stack file publishes port 80 only. The override adds `5432` and `6379`. `docker compose up -d --build` built the demo, config, gateway, and nginx images. Postgres, Redis, demo, config, and gateway reported healthy, and nginx published `0.0.0.0:80`. `ADMIN_PASSWORD=change-me infrastructure/docker/smoke-login.sh` printed `smoke-login: ok`.
+`curl` 8.18.0 is present in `eclipse-temurin:21-jre`, so the Java healthchecks use `curl` rather than Bash `/dev/tcp`. `cd dashboard && npm test`: 8 passed. `./mvnw test` and `./mvnw verify`: **BUILD SUCCESS**. Those commands recorded snapshot-api 0 unit / 0 IT, rate-limiter-core 10 unit / 12 IT, config-service 18 unit / 25 IT, gateway 44 unit / 7 IT, and demo-service 17 unit / 0 IT. The current testing table in [README.md](README.md) is the Milestone 10 verify, not this Milestone 8 result. `docker compose config --no-env-resolution` for the full-stack file and for the infra override does not print `ADMIN_PASSWORD_BCRYPT` or `INTERNAL_TOKEN`. The full-stack file publishes port 80 only. The override adds `5432` and `6379`. `docker compose up -d --build` built the demo, config, gateway, and nginx images. Postgres, Redis, demo, config, and gateway reported healthy, and nginx published `0.0.0.0:80`. `ADMIN_PASSWORD=change-me infrastructure/docker/smoke-login.sh` printed `smoke-login: ok`.
 
 The manual browser walkthrough at `http://localhost/` was completed successfully on 2026-12-19. All 10 checks passed: login, plan create and edit, policy create and edit, stale policy version `409` `POLICY_VERSION_CONFLICT`, client creation, one-time API key display, key revocation, client suspension, logout back to `/`, and opening `/plans` while logged out returning to the login screen.
 
@@ -375,7 +375,7 @@ A failed flush restores the captured deltas for the next attempt. If Redis appli
 
 Recording happens only after a real consume result. Authentication failures, a missing snapshot, a missing policy, and a rate-limiter contract failure are not counted. Fail-open does not increment allowed. A metrics failure does not change authentication, the rate-limit decision, headers, or forwarding.
 
-`GET /api/v1/admin/metrics/summary` and `GET /api/v1/admin/metrics/policies` require the existing admin session. The dashboard reads those Configuration Service endpoints. It does not read Redis or the gateway. `config-service` does not depend on `rate-limiter-core`. Snapshot age stays on the existing health indicator. Redis snapshot-age keys, a second gateway, k6, and TLS remain later milestones.
+`GET /api/v1/admin/metrics/summary` and `GET /api/v1/admin/metrics/policies` require the existing admin session. The dashboard reads those Configuration Service endpoints. It does not read Redis or the gateway. `config-service` does not depend on `rate-limiter-core`. On this date, snapshot age stayed on the health indicator. Redis snapshot-age keys, the second gateway, and k6 are recorded under Milestone 10. TLS remains Milestone 11.
 
 ---
 
@@ -387,19 +387,43 @@ Recording happens only after a real consume result. Authentication failures, a m
 
 **Implementation tasks**
 
-- [ ] `gateway-2`, same image, `GATEWAY_INSTANCE_ID`, nginx upstream or equivalent
-- [ ] Optional snapshot-age keys in Redis
-- [ ] k6 scripts in `load-tests/`
+- [x] `gateway-2`, same image, `GATEWAY_INSTANCE_ID`, nginx upstream or equivalent
+- [x] Optional snapshot-age keys in Redis
+- [x] k6 scripts in `load-tests/`
 
 **Required tests**
 
-- [ ] Two-gateway burst: allows ≤ capacity (release bar)
-- [ ] Fail-open does not skip auth
-- [ ] Latency with healthy Redis
+- [x] Two-gateway burst: allows ≤ capacity (release bar)
+- [x] Fail-open does not skip auth
+- [x] Latency with healthy Redis
 
 **Completion criteria.** Over-admission test passes against two instances.
 
 **Interview checkpoints.** Shared Redis; two JVMs; hot keys; measured k6 numbers.
+
+**Verification notes (2026-12-20)**
+
+`./mvnw test` and `./mvnw verify`: **BUILD SUCCESS**. `cd dashboard && npm test`: 9 passed. Counts from that verify:
+
+| Module | Unit tests | Integration tests |
+|---|---|---|
+| snapshot-api | 0 | 0 |
+| rate-limiter-core | 15 | 14 |
+| config-service | 21 | 29 |
+| gateway | 56 | 9 |
+| demo-service | 17 | 0 |
+
+`docker compose config --no-env-resolution` for the full-stack file and for the infra override does not print `ADMIN_PASSWORD_BCRYPT` or `INTERNAL_TOKEN`. The full-stack file publishes port 80 only. The override adds `5432` and `6379`. `docker compose up -d --build` ran both gateways. `docker ps` showed `0.0.0.0:80->80/tcp` on nginx. Gateway, gateway-2, Redis, Postgres, config, and demo had no host port mapping. `infrastructure/docker/smoke-gateways.sh` printed `smoke-gateways: ok`. `ADMIN_PASSWORD=change-me infrastructure/docker/smoke-login.sh` printed `smoke-login: ok`.
+
+k6 was not installed on the host. The scripts ran in `grafana/k6:2.4.0` on the Compose frontend network, with `BASE_URL=http://nginx`. `load-tests/prepare.sh` created a plan with capacity 20, refill 1 token, and a period of 86400 seconds.
+
+The burst sent 40 `POST /api/orders` requests. Thresholds passed: 20 responses were `201` and 20 were `429`. Demo orders went from 0 to 20. The deny storm sent 20 requests, all `429`, and the order count stayed 20. Across those 60 `POST /api/orders` requests, nginx logged `172.20.0.3:8080` 33 times and `172.20.0.4:8080` 27 times. Those were the frontend-network addresses of `ratelimiter-gateway` (`gw-1`) and `ratelimiter-gateway-2` (`gw-2`).
+
+With Redis stopped, one valid key returned `201` and one invalid key returned `401`. Both checks passed. Redis was started again afterward.
+
+The latency script used a separate plan with capacity 1000, at 20 iterations per second for 15 seconds. It completed 301 requests, with `http_req_failed` at 0%. `limiter_latency` was med 8.95 ms and p99 12.98 ms. Throughput was 20.05 requests/s. These are the numbers from this Docker Desktop run. They are not a target.
+
+After Redis was back, `rl:metrics:snapshot_age:gw-1` and `rl:metrics:snapshot_age:gw-2` were present. One read showed ages 3 and 8 seconds, and both TTLs were 86398 seconds. `rl:metrics:fail_open` field `total` was 1.
 
 ---
 

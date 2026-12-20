@@ -25,4 +25,9 @@ public class MetricsController {
     public List<PolicyMetricResponse> policies() {
         return metrics.policies();
     }
+
+    @GetMapping("/gateways")
+    public List<GatewayMetricResponse> gateways() {
+        return metrics.gateways();
+    }
 }

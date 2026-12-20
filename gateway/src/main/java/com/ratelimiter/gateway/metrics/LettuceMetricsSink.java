@@ -18,7 +18,7 @@ import io.lettuce.core.SocketOptions;
  * One long-lived Lettuce connection for metric hashes. It is not the bucket connection
  * and it is not opened per request. The first command connects; startup does not.
  */
-public final class LettuceMetricsSink implements MetricsSink, DisposableBean {
+public final class LettuceMetricsSink implements MetricsSink, SnapshotAgeStore, DisposableBean {
 
     private final LettuceConnectionFactory connectionFactory;
     private final StringRedisTemplate redis;
@@ -40,6 +40,14 @@ public final class LettuceMetricsSink implements MetricsSink, DisposableBean {
     @Override
     public void expire(String key, Duration ttl) {
         redis.expire(key, ttl);
+    }
+
+    /**
+     * One {@code SET key value PX} command. The TTL is not a follow-up {@code EXPIRE}.
+     */
+    @Override
+    public void setWithTtl(String key, String value, Duration ttl) {
+        redis.opsForValue().set(key, value, ttl);
     }
 
     @Override

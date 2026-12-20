@@ -19,6 +19,7 @@ server:
   port: 8080
 
 gateway:
+  instance-id: ${GATEWAY_INSTANCE_ID:gw-1}
   redis:
     host: ${REDIS_HOST:localhost}
     port: ${REDIS_PORT:6379}

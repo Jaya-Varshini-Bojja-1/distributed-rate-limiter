@@ -4,6 +4,9 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.ScanOptions;
+
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
@@ -68,6 +71,24 @@ public final class MetricsRedisClient implements DisposableBean {
             }
         }
         return copy;
+    }
+
+    public Map<String, String> valuesByKey(String pattern) {
+        Map<String, String> found = new LinkedHashMap<>();
+        ScanOptions options = ScanOptions.scanOptions().match(pattern).count(100).build();
+        Cursor<String> cursor = redis.scan(options);
+        try {
+            while (cursor.hasNext()) {
+                String key = cursor.next();
+                String value = redis.opsForValue().get(key);
+                if (key != null && value != null) {
+                    found.put(key, value);
+                }
+            }
+        } finally {
+            cursor.close();
+        }
+        return found;
     }
 
     @Override

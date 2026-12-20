@@ -122,6 +122,39 @@ services:
       REDIS_HOST: redis
       CONFIG_BASE_URL: http://config-service:8081
       DEMO_BASE_URL: http://demo-service:8082
+      GATEWAY_INSTANCE_ID: gw-1
+      JAVA_TOOL_OPTIONS: -Xmx256m
+    depends_on:
+      redis:
+        condition: service_healthy
+      config-service:
+        condition: service_healthy
+      demo-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:8080/actuator/health/liveness"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 40s
+    networks:
+      - frontend
+      - backend
+
+  gateway-2:
+    build:
+      context: ../..
+      dockerfile: gateway/Dockerfile
+    image: distributed-rate-limiter-gateway
+    container_name: ratelimiter-gateway-2
+    restart: unless-stopped
+    env_file:
+      - ../../.env
+    environment:
+      REDIS_HOST: redis
+      CONFIG_BASE_URL: http://config-service:8081
+      DEMO_BASE_URL: http://demo-service:8082
+      GATEWAY_INSTANCE_ID: gw-2
       JAVA_TOOL_OPTIONS: -Xmx256m
     depends_on:
       redis:
@@ -151,6 +184,8 @@ services:
       config-service:
         condition: service_healthy
       gateway:
+        condition: service_healthy
+      gateway-2:
         condition: service_healthy
     ports:
       - "80:80"

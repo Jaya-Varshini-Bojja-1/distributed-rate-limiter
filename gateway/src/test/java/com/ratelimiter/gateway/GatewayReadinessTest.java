@@ -86,7 +86,9 @@ class GatewayReadinessTest {
 
         ResponseEntity<String> up = rest.getForEntity("/actuator/health/readiness", String.class);
         assertEquals(HttpStatus.OK, up.getStatusCode());
-        assertEquals("UP", JSON.readTree(up.getBody()).get("status").asText());
+        JsonNode upBody = JSON.readTree(up.getBody());
+        assertEquals("UP", upBody.get("status").asText());
+        assertEquals("gw-1", upBody.get("components").get("snapshot").get("details").get("instanceId").asText());
         ResponseEntity<String> stillLive = rest.getForEntity("/actuator/health/liveness", String.class);
         assertEquals(HttpStatus.OK, stillLive.getStatusCode());
         assertEquals("UP", JSON.readTree(stillLive.getBody()).get("status").asText());

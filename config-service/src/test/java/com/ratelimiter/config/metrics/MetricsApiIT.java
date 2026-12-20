@@ -88,6 +88,10 @@ class MetricsApiIT {
         assertEquals(0, body.get("failOpen").asLong());
         assertEquals(HttpStatus.OK, policies.getStatusCode());
         assertEquals(0, JSON.readTree(policies.getBody()).size());
+        ResponseEntity<String> gateways = session.exchange(
+                HttpMethod.GET, "/api/v1/admin/metrics/gateways", null, String.class);
+        assertEquals(HttpStatus.OK, gateways.getStatusCode());
+        assertEquals(0, JSON.readTree(gateways.getBody()).size());
     }
 
     @Test
@@ -112,12 +116,24 @@ class MetricsApiIT {
         redis.opsForHash().put(MetricsKeys.ALLOWED, "nope", "5");
         redis.opsForHash().put(MetricsKeys.DENIED, Long.toString(policyId), "2");
         redis.opsForHash().put(MetricsKeys.FAIL_OPEN, MetricsKeys.FAIL_OPEN_FIELD, "4");
+        redis.opsForValue().set(MetricsKeys.SNAPSHOT_AGE_PREFIX + "gw-2", "11");
+        redis.opsForValue().set(MetricsKeys.SNAPSHOT_AGE_PREFIX + "gw-1", "8");
+        redis.opsForValue().set(MetricsKeys.SNAPSHOT_AGE_PREFIX + "bad", "nope");
 
         JsonNode summary = JSON.readTree(session.exchange(
                 HttpMethod.GET, "/api/v1/admin/metrics/summary", null, String.class).getBody());
         assertEquals(11, summary.get("allowed").asLong());
         assertEquals(2, summary.get("denied").asLong());
         assertEquals(4, summary.get("failOpen").asLong());
+        assertTrue(summary.get("snapshotAgeSeconds") == null);
+
+        JsonNode gateways = JSON.readTree(session.exchange(
+                HttpMethod.GET, "/api/v1/admin/metrics/gateways", null, String.class).getBody());
+        assertEquals(2, gateways.size());
+        assertEquals("gw-1", gateways.get(0).get("instanceId").asText());
+        assertEquals(8, gateways.get(0).get("snapshotAgeSeconds").asLong());
+        assertEquals("gw-2", gateways.get(1).get("instanceId").asText());
+        assertEquals(11, gateways.get(1).get("snapshotAgeSeconds").asLong());
 
         JsonNode rows = JSON.readTree(session.exchange(
                 HttpMethod.GET, "/api/v1/admin/metrics/policies", null, String.class).getBody());
@@ -141,8 +157,10 @@ class MetricsApiIT {
     void metricsRequireASession() throws Exception {
         ResponseEntity<String> summary = rest.getForEntity("/api/v1/admin/metrics/summary", String.class);
         ResponseEntity<String> policies = rest.getForEntity("/api/v1/admin/metrics/policies", String.class);
+        ResponseEntity<String> gateways = rest.getForEntity("/api/v1/admin/metrics/gateways", String.class);
         assertProblem(summary);
         assertProblem(policies);
+        assertProblem(gateways);
     }
 
     @Test
@@ -156,11 +174,14 @@ class MetricsApiIT {
                 HttpMethod.GET, "/api/v1/admin/metrics/summary", null, String.class);
         ResponseEntity<String> policies = session.exchange(
                 HttpMethod.GET, "/api/v1/admin/metrics/policies", null, String.class);
+        ResponseEntity<String> gateways = session.exchange(
+                HttpMethod.GET, "/api/v1/admin/metrics/gateways", null, String.class);
         ResponseEntity<String> plans = session.exchange(
                 HttpMethod.GET, "/api/v1/admin/plans", null, String.class);
 
         assertUnavailable(summary);
         assertUnavailable(policies);
+        assertUnavailable(gateways);
         assertEquals(HttpStatus.OK, plans.getStatusCode());
         assertTrue(JSON.readTree(plans.getBody()).size() >= 3);
     }

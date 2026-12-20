@@ -8,13 +8,16 @@ import com.ratelimiter.core.redis.LettuceRateLimiterClient;
 import com.ratelimiter.core.redis.RedisClientSettings;
 import com.ratelimiter.gateway.health.SnapshotHealthIndicator;
 import com.ratelimiter.gateway.metrics.GatewayMetrics;
+import com.ratelimiter.gateway.metrics.InstanceIds;
 import com.ratelimiter.gateway.metrics.LettuceMetricsSink;
 import com.ratelimiter.gateway.metrics.MetricsFlushScheduler;
+import com.ratelimiter.gateway.metrics.SnapshotAgePublisher;
 import com.ratelimiter.gateway.snapshot.SnapshotHolder;
 import com.ratelimiter.gateway.snapshot.SnapshotRefreshScheduler;
 
 import io.micrometer.core.instrument.MeterRegistry;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -36,16 +39,32 @@ public class GatewayConfiguration {
     }
 
     @Bean
-    SnapshotRefreshScheduler snapshotRefreshScheduler(
-            GatewayProperties properties,
+    SnapshotAgePublisher snapshotAgePublisher(
+            @Value("${gateway.instance-id:gw-1}") String instanceId,
             SnapshotHolder holder,
-            ObjectMapper mapper) {
-        return new SnapshotRefreshScheduler(properties, holder, mapper, Clock.systemUTC());
+            LettuceMetricsSink sink) {
+        return new SnapshotAgePublisher(InstanceIds.parse(instanceId), holder, Clock.systemUTC(), sink);
     }
 
     @Bean
-    SnapshotHealthIndicator snapshotHealthIndicator(SnapshotHolder holder) {
-        return new SnapshotHealthIndicator(holder, Clock.systemUTC());
+    SnapshotRefreshScheduler snapshotRefreshScheduler(
+            GatewayProperties properties,
+            SnapshotHolder holder,
+            ObjectMapper mapper,
+            SnapshotAgePublisher snapshotAge) {
+        return new SnapshotRefreshScheduler(
+                properties,
+                holder,
+                mapper,
+                Clock.systemUTC(),
+                snapshotAge::publish);
+    }
+
+    @Bean
+    SnapshotHealthIndicator snapshotHealthIndicator(
+            SnapshotHolder holder,
+            @Value("${gateway.instance-id:gw-1}") String instanceId) {
+        return new SnapshotHealthIndicator(holder, Clock.systemUTC(), InstanceIds.parse(instanceId));
     }
 
     @Bean
@@ -63,8 +82,13 @@ public class GatewayConfiguration {
     MetricsFlushScheduler metricsFlushScheduler(
             GatewayProperties properties,
             GatewayMetrics metrics,
-            LettuceMetricsSink sink) {
-        return new MetricsFlushScheduler(metrics.buffer(), sink, properties.metrics().flushInterval());
+            LettuceMetricsSink sink,
+            SnapshotAgePublisher snapshotAge) {
+        return new MetricsFlushScheduler(
+                metrics.buffer(),
+                sink,
+                properties.metrics().flushInterval(),
+                snapshotAge);
     }
 }
 
