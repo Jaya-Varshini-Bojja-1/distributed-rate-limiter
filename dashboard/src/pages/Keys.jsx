@@ -72,32 +72,39 @@ export default function Keys({ clientId }) {
         </label>
         <button type="submit">Create key</button>
       </form>
-      <table>
-        <thead>
-          <tr>
-            <th>Label</th>
-            <th>Prefix</th>
-            <th>Created</th>
-            <th>Revoked</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {keys.map((key) => (
-            <tr key={key.id}>
-              <td>{key.label}</td>
-              <td>{key.keyPrefix}</td>
-              <td>{key.createdAt}</td>
-              <td>{key.revokedAt || ""}</td>
-              <td>
-                <button type="button" disabled={Boolean(key.revokedAt)} onClick={() => onRevoke(key)}>
-                  Revoke
-                </button>
-              </td>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Label</th>
+              <th>Prefix</th>
+              <th>Created</th>
+              <th>Revoked</th>
+              <th></th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {keys.map((key) => (
+              <tr key={key.id}>
+                <td>{key.label}</td>
+                <td className="mono">{key.keyPrefix}</td>
+                <td>{key.createdAt}</td>
+                <td>{key.revokedAt || ""}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={Boolean(key.revokedAt)}
+                    onClick={() => onRevoke(key)}
+                  >
+                    Revoke
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </Layout>
   );
 }

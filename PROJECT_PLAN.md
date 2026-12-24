@@ -425,6 +425,8 @@ The latency script used a separate plan with capacity 1000, at 20 iterations per
 
 After Redis was back, `rl:metrics:snapshot_age:gw-1` and `rl:metrics:snapshot_age:gw-2` were present. One read showed ages 3 and 8 seconds, and both TTLs were 86398 seconds. `rl:metrics:fail_open` field `total` was 1.
 
+The admin UI presents those existing summary, policy, and gateway reads on Overview, Analytics, and Gateways. The Load testing page repeats this recorded Docker Desktop run. It does not add a metric, a time series, or a new measurement.
+
 ---
 
 ## Milestone 11: TLS and AWS EC2 deployment

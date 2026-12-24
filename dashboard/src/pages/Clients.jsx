@@ -121,31 +121,37 @@ export default function Clients() {
         </label>
         <button type="submit">Create client</button>
       </form>
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Plan</th>
-            <th>Status</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {page.content.map((client) => (
-            <tr key={client.id}>
-              <td>{client.name}</td>
-              <td>{plans.find((plan) => plan.id === client.planId)?.code || client.planId}</td>
-              <td>{client.status}</td>
-              <td className="actions">
-                <a href={`/clients/${client.id}/keys`}>Keys</a>
-                <button type="button" onClick={() => setEditing({ ...client })}>
-                  Edit
-                </button>
-              </td>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Plan</th>
+              <th>Status</th>
+              <th></th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {page.content.map((client) => (
+              <tr key={client.id}>
+                <td>{client.name}</td>
+                <td className="mono">{plans.find((plan) => plan.id === client.planId)?.code || client.planId}</td>
+                <td>
+                  <span className={client.status === "SUSPENDED" ? "tag suspended" : "tag"}>
+                    {client.status}
+                  </span>
+                </td>
+                <td className="actions">
+                  <a href={`/clients/${client.id}/keys`}>Keys</a>
+                  <button type="button" onClick={() => setEditing({ ...client })}>
+                    Edit
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <div className="pager">
         <button type="button" disabled={pageIndex <= 0} onClick={() => setPageIndex(pageIndex - 1)}>
           Previous

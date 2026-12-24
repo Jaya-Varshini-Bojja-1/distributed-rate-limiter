@@ -37,4 +37,29 @@ describe("Login", () => {
     expect(post[1].body).not.toContain("{");
     vi.unstubAllGlobals();
   });
+
+  it("uses public chrome with a skip link and theme toggle", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url, options = {}) => {
+      if (url === "/login" && options.method === "GET") {
+        return new Response(null, { status: 204 });
+      }
+      if (url === "/api/v1/admin/plans") {
+        return new Response(
+          JSON.stringify({ code: "UNAUTHORIZED", detail: "Authentication is required." }),
+          { status: 401, headers: { "Content-Type": "application/problem+json" } },
+        );
+      }
+      throw new Error(`unexpected ${url}`);
+    }));
+
+    render(<Login />);
+
+    expect(await screen.findByRole("heading", { name: "Admin login" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Skip to content" })).toHaveAttribute("href", "#content");
+    expect(screen.getByRole("button", { name: "Dark theme" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
+    expect(screen.getAllByRole("main")).toHaveLength(1);
+    expect(document.getElementById("content")).toHaveAttribute("tabindex", "-1");
+    vi.unstubAllGlobals();
+  });
 });

@@ -105,42 +105,49 @@ export default function Policies({ planId }) {
         <PolicyFields source={draft} onChange={updateDraft} />
         <button type="submit">Create policy</button>
       </form>
-      <table>
-        <thead>
-          <tr>
-            <th>Path</th>
-            <th>Method</th>
-            <th>Capacity</th>
-            <th>Refill</th>
-            <th>Period</th>
-            <th>Enabled</th>
-            <th>Version</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {policies.map((policy) => (
-            <tr key={policy.id}>
-              <td>{policy.pathPattern}</td>
-              <td>{policy.httpMethod}</td>
-              <td>{policy.capacity}</td>
-              <td>{policy.refillTokens}</td>
-              <td>{policy.refillPeriodSeconds}</td>
-              <td>{policy.enabled ? "yes" : "no"}</td>
-              <td>{policy.version}</td>
-              <td className="actions">
-                {policy.isDefault ? <span>Default</span> : null}
-                <button type="button" onClick={() => setEditing({ ...policy })}>
-                  Edit
-                </button>
-                <button type="button" disabled={policy.isDefault} onClick={() => onDelete(policy)}>
-                  Delete
-                </button>
-              </td>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Path</th>
+              <th>Method</th>
+              <th>Capacity</th>
+              <th>Refill</th>
+              <th>Period</th>
+              <th>Enabled</th>
+              <th>Version</th>
+              <th></th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {policies.map((policy) => (
+              <tr key={policy.id}>
+                <td className="mono">{policy.pathPattern}</td>
+                <td>{policy.httpMethod}</td>
+                <td>{policy.capacity}</td>
+                <td>{policy.refillTokens}</td>
+                <td>{policy.refillPeriodSeconds}</td>
+                <td>{policy.enabled ? "yes" : "no"}</td>
+                <td>{policy.version}</td>
+                <td className="actions">
+                  {policy.isDefault ? <span className="tag">Default</span> : null}
+                  <button type="button" onClick={() => setEditing({ ...policy })}>
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={policy.isDefault}
+                    onClick={() => onDelete(policy)}
+                  >
+                    Delete
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       {editing ? (
         <form className="grid" onSubmit={onSave}>
           <h2>Edit policy</h2>

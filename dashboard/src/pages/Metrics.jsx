@@ -1,80 +1,46 @@
-import { useEffect, useState } from "react";
-
-import { adminRequest } from "../api/client";
+import { decisionShares, formatShare } from "../metrics/decisionShares";
+import { useAdminMetrics } from "../metrics/useAdminMetrics";
 import Layout from "../components/Layout";
 import Problem from "../components/Problem";
 
 export default function Metrics() {
-  const [summary, setSummary] = useState(null);
-  const [policies, setPolicies] = useState([]);
-  const [gateways, setGateways] = useState([]);
-  const [error, setError] = useState(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      adminRequest("/api/v1/admin/metrics/summary"),
-      adminRequest("/api/v1/admin/metrics/policies"),
-      adminRequest("/api/v1/admin/metrics/gateways"),
-    ])
-      .then(([nextSummary, nextPolicies, nextGateways]) => {
-        if (!cancelled) {
-          setSummary(nextSummary);
-          setPolicies(nextPolicies);
-          setGateways(nextGateways);
-        }
-      })
-      .catch((loadError) => {
-        if (!cancelled) {
-          setError(loadError);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const { summary, gateways, error, reload } = useAdminMetrics();
+  const shares = summary ? decisionShares(summary.allowed, summary.denied) : null;
 
   return (
     <Layout>
-      <h1>Metrics</h1>
+      <h1>Overview</h1>
+      <p className="lede">Throughput is not measured. The figures below are cumulative counters.</p>
+      <button type="button" onClick={reload}>Refresh</button>
       <Problem error={error} />
       {summary ? (
-        <ul>
-          <li>Allowed: {summary.allowed}</li>
-          <li>Denied: {summary.denied}</li>
-          <li>Fail-open: {summary.failOpen}</li>
-        </ul>
+        <>
+          <ul className="cards">
+            <li className="allowed">Allowed: {summary.allowed}</li>
+            <li className="denied">Denied: {summary.denied}</li>
+            <li className="fail-open">Fail-open: {summary.failOpen}</li>
+          </ul>
+          {shares ? (
+            <p>
+              Of {shares.counted} counted allow and deny decisions, allowed is {formatShare(shares.allowedShare)} and denied is {formatShare(shares.deniedShare)}. Fail-open is not included.
+            </p>
+          ) : (
+            <p>No counted decisions are available.</p>
+          )}
+          <p className="badge">Metric read succeeded.</p>
+          <h2>Snapshot age</h2>
+          {gateways.length === 0 ? (
+            <p>No snapshot age has been published.</p>
+          ) : (
+            <ul className="ages">
+              {gateways.map((row) => (
+                <li key={row.instanceId}>{row.instanceId}: {row.snapshotAgeSeconds}s</li>
+              ))}
+            </ul>
+          )}
+          <p><a href="/gateways">Gateway ages</a></p>
+        </>
       ) : null}
-      <h2>Snapshot age</h2>
-      <ul>
-        {gateways.map((row) => (
-          <li key={row.instanceId}>{row.instanceId}: {row.snapshotAgeSeconds}s</li>
-        ))}
-      </ul>
-      <table>
-        <thead>
-          <tr>
-            <th>Policy</th>
-            <th>Plan</th>
-            <th>Path</th>
-            <th>Method</th>
-            <th>Allowed</th>
-            <th>Denied</th>
-          </tr>
-        </thead>
-        <tbody>
-          {policies.map((row) => (
-            <tr key={row.policyId}>
-              <td>{row.policyId}</td>
-              <td>{row.planCode || ""}</td>
-              <td>{row.pathPattern || ""}</td>
-              <td>{row.httpMethod || ""}</td>
-              <td>{row.allowed}</td>
-              <td>{row.denied}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </Layout>
   );
 }

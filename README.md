@@ -1,8 +1,8 @@
 # Distributed Rate Limiter
 
-A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce per-client API rate limits across multiple gateway instances using a **Token Bucket** stored in Redis and evaluated atomically with a Lua script.
+Two gateway instances enforce per-client API rate limits with a **Token Bucket** stored in Redis and evaluated atomically with a Lua script.
 
-**Current status:** Milestone 10 — Two gateway instances and k6. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds and sends `X-Internal-Token`. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The admin API requires a session and CSRF. nginx serves the dashboard at `/` and publishes port 80. Exact `/login` and `/logout`, plus `/api/v1/admin/`, go to the Configuration Service. Other `/api/` paths are round-robin across two gateway instances that share one Redis. `/internal/` and `/actuator/` are not proxied. Allowed, denied, and fail-open counts are buffered in each gateway and flushed to Redis. Each gateway also writes its own snapshot age. The dashboard reads metrics through the authenticated Configuration Service admin API. TLS is **planned, not implemented**.
+**Current status:** Milestone 10 — Two gateway instances and k6. The gateway checks `X-API-Key`, applies the Redis Token Bucket, and forwards `/api/**` to `demo-service`. It polls the Configuration Service for a snapshot about every 10 seconds and sends `X-Internal-Token`. Until the first valid snapshot arrives, `/api/**` returns `503`. Readiness reports whether a snapshot is loaded and does not check Redis. The admin API requires a session and CSRF. nginx serves the dashboard at `/` and publishes port 80. Exact `/login` and `/logout`, plus `/api/v1/admin/`, go to the Configuration Service. Other `/api/` paths are round-robin across two gateway instances that share one Redis. `/internal/` and `/actuator/` are not proxied. Allowed, denied, and fail-open counts are buffered in each gateway and flushed to Redis. Each gateway also writes its own snapshot age. The dashboard reads those cumulative counters through the authenticated Configuration Service admin API. It has Overview, Analytics, Gateways, and Load testing views. Light and dark themes save the browser preference and fall back to the system preference. Pages use semantic breadcrumbs and route-specific document titles. Skip navigation, keyboard-accessible mobile navigation, and an accessible current-page state are included. It does not show throughput, a time series, Redis health, or gateway process status. TLS is **planned, not implemented**.
 
 | Area | Status |
 |---|---|
@@ -25,20 +25,20 @@ A learning project for SDE-1 / Software Engineer 1 preparation. It will enforce 
 
 ## Project overview
 
-### What this project does (planned)
+### What this project does
 
-API clients will send requests through an API gateway with an `X-API-Key` header. The gateway will identify the client, choose the most specific rate-limit policy for that client’s plan, and ask Redis whether a token is available. Allowed requests are forwarded to a demo backend. Excess requests receive `429 Too Many Requests`.
+API clients send requests through an API gateway with an `X-API-Key` header. The gateway identifies the client, chooses the most specific rate-limit policy for that client’s plan, and asks Redis whether a token is available. Allowed requests are forwarded to a demo backend. Excess requests receive `429 Too Many Requests`. A Redis outage after a valid key and a matching policy still forwards the request. An invalid key is rejected.
 
 ### Objectives
 
-- Learn backend fundamentals by building a small, realistic distributed system.
-- Practice OOP, REST, SQL, concurrency, caching, and system-design trade-offs that SDE-1 interviews expect.
-- Keep the architecture simple: three Spring Boot apps, one shared limiter library, PostgreSQL for configuration, Redis for hot state.
+- Enforce one shared token bucket per client and policy across gateway instances.
+- Keep configuration in PostgreSQL and hot limiter state in Redis.
+- Keep three Spring Boot apps, one shared limiter library, and a same-origin admin UI.
 
-### Problems it will solve
+### Problems it solves
 
 - **Unfair or abusive traffic:** one client cannot consume unbounded backend capacity.
-- **Inconsistent limits across instances:** two gateways will share one Redis bucket per client and policy, so they cannot each grant a full burst.
+- **Inconsistent limits across instances:** two gateways share one Redis bucket per client and policy, so they cannot each grant a full burst.
 - **Race conditions:** Redis runs the read-refill-consume-write steps in one Lua script so two requests cannot both spend the last token.
 
 ### Intended use cases
@@ -62,6 +62,7 @@ flowchart LR
     Nginx --> Config[Configuration Service]
     GW1 --> Redis[(Redis token buckets and metrics)]
     GW2 --> Redis
+    Config --> Redis
     Config --> PG[(PostgreSQL)]
     GW1 --> Demo[Demo service]
     GW2 --> Demo
@@ -78,16 +79,18 @@ flowchart LR
 | **Demo service** | In-memory orders API the gateway forwards to | Implemented (Milestone 4). No rate limiting. Full-stack Compose runs it with no published port |
 | **PostgreSQL 16** | Durable plans, clients, keys, policies | Schema applied by Flyway when `config-service` starts |
 | **Redis 7** | Token buckets and best-effort metric hashes | Bucket library and metric hashes implemented. Compose Redis has no published port in the full-stack file |
-| **React dashboard** | Admin UI for plans, policies, clients, API keys, and metrics | Implemented (Milestone 8). The metrics screen reads the authenticated Configuration Service admin API (Milestone 9) |
+| **React dashboard** | Admin UI for plans, policies, clients, API keys, and cumulative metrics | Implemented (Milestone 8). Overview, Analytics, Gateways, and Load testing read the authenticated Configuration Service admin API. Light and dark themes save the browser preference and fall back to the system preference. Semantic breadcrumbs, route-specific document titles, skip navigation, keyboard-accessible mobile navigation, and accessible current-page navigation state |
 | **nginx** | Same-origin admin UI and public `/api/` | Implemented on port 80 (Milestone 8). `/api/` round-robin to both gateways (Milestone 10). Access logs include `upstream`. TLS is Milestone 11 |
 
 ### Request flow
 
-1. Client calls `/api/...` with `X-API-Key`.
-2. Gateway keeps or replaces `X-Request-Id`, hashes the key, and loads the client from the in-memory snapshot.
-3. Gateway picks the most specific policy and calls Redis once (`EVALSHA`).
-4. If allowed, or if Redis is unavailable after the key and client checks, it forwards the request (API key stripped, trusted `X-Client-Id` set). A denied request returns `429` and is not forwarded.
-5. After an allowed, denied, or fail-open result, the gateway adds one to its in-memory metrics buffer. That record cannot change the status, headers, or forwarding decision. The buffer is flushed to Redis on a separate connection. See [Best-effort metrics](#best-effort-metrics).
+1. The client calls `/api/...` with the `X-API-Key` header.
+2. The gateway keeps or replaces `X-Request-Id`, hashes the API key, and loads the client from its in-memory configuration snapshot.
+3. The gateway selects the most specific matching policy and executes one atomic Redis Lua rate-limit operation. It uses `EVALSHA` normally and falls back to `EVAL` if Redis returns `NOSCRIPT`.
+4. If allowed, or if Redis is unavailable after authentication and client checks, the gateway forwards the request with the API key stripped and trusted `X-Client-Id` set. A denied request returns `429` and is not forwarded.
+5. After an allowed, denied, or fail-open result, the gateway adds one delta to its in-memory metrics buffer. This cannot change the response or forwarding decision. The buffer is flushed to Redis separately. See [Best-effort metrics](#best-effort-metrics).
+
+The decision order is: key check, policy match, atomic Redis Lua rate-limit operation, forward or `429`, then the in-memory metrics delta. The metrics delta cannot change that decision.
 
 The gateway does **not** query PostgreSQL. It polls `GET /internal/v1/snapshot` on the Configuration Service (`CONFIG_BASE_URL`, default `http://localhost:8081`) about every 10 seconds, plus or minus 2 seconds, and sends the stored `ETag` as `If-None-Match`. A `200` is validated and replaces the in-memory snapshot. A `304` keeps that snapshot and records a successful refresh. A failed refresh keeps the last valid snapshot, so a key revoked only in PostgreSQL stays accepted until the next successful refresh. Until the first valid snapshot is loaded, `/api/**` returns `503` and Redis is not called. Other paths return `404`, except `/actuator/**`. The catch-all route excludes that prefix, so Actuator serves its health endpoints on this process. `/actuator/health/liveness` stays up. `/actuator/health/readiness` is down until a snapshot is loaded and does not check Redis.
 
@@ -120,7 +123,14 @@ The Configuration Service reads the three hashes for the admin API. It does not 
 
 `GET /api/v1/admin/metrics/summary` returns `allowed`, `denied`, and `failOpen`. Snapshot age is not included in those totals. `GET /api/v1/admin/metrics/gateways` returns `instanceId` and `snapshotAgeSeconds`, sorted by instance id. A non-numeric value is ignored. An empty scan returns an empty list. `GET /api/v1/admin/metrics/policies` returns one row per numeric policy id, sorted by `policyId`, with `planCode`, `pathPattern`, `httpMethod`, `allowed`, and `denied`. A policy id that is not in PostgreSQL is still returned, and those three metadata fields are null. A non-numeric hash field is ignored. Empty hashes return `200`, zero totals, and an empty policy list. All three calls need the admin session. A GET does not need a CSRF token. If Redis cannot be read, all three return `503` `application/problem+json` with `code` `INTERNAL_ERROR` and detail `Metrics are temporarily unavailable.` Other admin routes still succeed.
 
-The dashboard metrics screen calls those Configuration Service endpoints through the same session as the rest of the admin UI. It shows the global totals, the policy rows, and each gateway's snapshot age. It does not read Redis, and it does not call the gateway for metrics.
+The dashboard calls those Configuration Service endpoints through the same session as the rest of the admin UI. It does not read Redis, and it does not call the gateway for metrics.
+
+- **Overview** (`/metrics`) shows the cumulative allowed, denied, and fail-open totals, the allow and deny shares of those two counts, and each published snapshot age. Fail-open is not part of the share. Throughput is not measured.
+- **Analytics** (`/analytics`) shows the same cumulative totals as bars and the policy rows. The counters are not a time series.
+- **Gateways** (`/gateways`) lists `instanceId` and `snapshotAgeSeconds`. A missing row means no age has been published. It does not report process liveness.
+- **Load testing** (`/load-tests`) describes the k6 scripts and repeats the Docker Desktop measurements from 2026-12-20. It does not start a test and it does not accept a secret.
+
+A failed metric read shows the `503` problem detail. That means the Configuration Service could not read the metric keys. It is not a separate Redis health status.
 
 ### Maven modules
 
@@ -138,7 +148,7 @@ The dashboard metrics screen calls those Configuration Service endpoints through
 
 | Technology | Why we use it |
 |---|---|
-| **Java 21** | Language you already know; virtual threads are enabled on the gateway |
+| **Java 21** | Gateway request handling uses virtual threads |
 | **Maven multi-module** | One repo, one version, clear module boundaries |
 | **Spring Boot 3.5.16** | Standard way to build production Java services |
 | **Spring Cloud 2025.0.3** | Official release train for Boot 3.5.x ([compatibility table](https://spring.io/projects/spring-cloud)) |
@@ -156,8 +166,6 @@ The dashboard metrics screen calls those Configuration Service endpoints through
 
 ## Key features
 
-All of the following are **planned** unless marked implemented.
-
 - Token Bucket rate limiting with lazy refill — **implemented in `rate-limiter-core` (Milestone 3) and enforced by the gateway (Milestone 5)**
 - Atomic Redis Lua (`EVALSHA`, write on allow only) — **implemented in `rate-limiter-core` (Milestone 3)**
 - Two gateway instances sharing Redis — **implemented (Milestone 10)**
@@ -166,7 +174,7 @@ All of the following are **planned** unless marked implemented.
 - Plans and policies in PostgreSQL — **implemented (Milestone 1)**
 - Admin API for plans, policies, clients, and API keys — **implemented (Milestone 1)** and protected (Milestone 7)
 - Configuration snapshots + `ETag` / `304` — **implemented (Milestone 2)**. Gateway polling, validation, and readiness are implemented (Milestone 6)
-- Admin dashboard — **implemented (Milestone 8)**. The browser talks only to nginx. `/login` stays the Config Service endpoint, and the login screen is `/`
+- Admin dashboard — **implemented (Milestone 8)**. The browser talks only to nginx. `/login` stays the Config Service endpoint, and the login screen is `/`. Overview, Analytics, Gateways, and Load testing present the existing metric reads and the recorded k6 run. Light and dark themes save the browser preference and fall back to the system preference. Semantic breadcrumbs, route-specific document titles, skip navigation, keyboard-accessible mobile navigation, and accessible current-page navigation state
 - Best-effort metrics flushed to Redis — **implemented (Milestone 9)**. A lost reply can double-count, and a crash can drop unflushed deltas. These counts are not an audit log
 - Maven multi-module + Compose infra — **implemented (Milestone 0)**
 - In-memory demo orders API — **implemented (Milestone 4)**. Gateway forwarding is implemented (Milestone 5)
@@ -504,7 +512,7 @@ npm test
 
 `./mvnw test` runs the unit tests in the table below and does not need Docker. `./mvnw verify` runs those unit tests and the integration tests. Docker must be running. `./mvnw -pl config-service test` and `./mvnw -pl gateway test` need `-am` until the sibling SNAPSHOT modules are installed.
 
-Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. `./mvnw test` and `./mvnw verify` on 2026-12-20, after the Milestone 10 gateway files, finished with **BUILD SUCCESS**. The counts below are from that verify. `cd dashboard && npm test` ran 9 Vitest tests, all passing.
+Verification notes under earlier milestones in [PROJECT_PLAN.md](PROJECT_PLAN.md) record the counts from that milestone's date. `./mvnw test` and `./mvnw verify` on 2026-12-20, after the Milestone 10 gateway files, finished with **BUILD SUCCESS**. The counts below are from that verify. `cd dashboard && npm test` on 2026-12-24 ran 68 Vitest tests across 13 test files, all passing.
 
 | Module | Unit tests | Integration tests |
 |---|---|---|
@@ -532,7 +540,7 @@ The five additional Milestone 5 scenarios are under Milestone 5 in [PROJECT_PLAN
 
 ## Project plan
 
-See [PROJECT_PLAN.md](PROJECT_PLAN.md) for milestones, dependencies, and interview checkpoints.
+See [PROJECT_PLAN.md](PROJECT_PLAN.md) for milestones and dependencies.
 
 ---
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { ensureCsrf, login, request } from "../api/client";
+import Layout from "../components/Layout";
 import Problem from "../components/Problem";
 
 export default function Login() {
@@ -43,33 +44,35 @@ export default function Login() {
   }
 
   return (
-    <main className="login">
-      <h1>Admin login</h1>
-      <Problem error={error} />
-      <form onSubmit={onSubmit}>
-        <label>
-          Username
-          <input
-            name="username"
-            autoComplete="username"
-            value={username}
-            onChange={(event) => setUsername(event.target.value)}
-          />
-        </label>
-        <label>
-          Password
-          <input
-            name="password"
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-        </label>
-        <button type="submit" disabled={!ready}>
-          Log in
-        </button>
-      </form>
-    </main>
+    <Layout variant="public">
+      <div className="login">
+        <h1>Admin login</h1>
+        <Problem error={error} />
+        <form onSubmit={onSubmit}>
+          <label>
+            Username
+            <input
+              name="username"
+              autoComplete="username"
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+            />
+          </label>
+          <label>
+            Password
+            <input
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </label>
+          <button type="submit" disabled={!ready}>
+            Log in
+          </button>
+        </form>
+      </div>
+    </Layout>
   );
 }

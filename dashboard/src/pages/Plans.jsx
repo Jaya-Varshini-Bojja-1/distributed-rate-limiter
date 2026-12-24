@@ -119,34 +119,36 @@ export default function Plans() {
         </label>
         <button type="submit">Create plan</button>
       </form>
-      <table>
-        <thead>
-          <tr>
-            <th>Code</th>
-            <th>Name</th>
-            <th>Description</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {plans.map((plan) => (
-            <tr key={plan.id}>
-              <td>{plan.code}</td>
-              <td>{plan.name}</td>
-              <td>{plan.description}</td>
-              <td className="actions">
-                <a href={`/plans/${plan.id}/policies`}>Policies</a>
-                <button type="button" onClick={() => setEditing({ ...plan })}>
-                  Edit
-                </button>
-                <button type="button" onClick={() => onDelete(plan)}>
-                  Delete
-                </button>
-              </td>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Name</th>
+              <th>Description</th>
+              <th></th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {plans.map((plan) => (
+              <tr key={plan.id}>
+                <td className="mono">{plan.code}</td>
+                <td>{plan.name}</td>
+                <td>{plan.description}</td>
+                <td className="actions">
+                  <a href={`/plans/${plan.id}/policies`}>Policies</a>
+                  <button type="button" onClick={() => setEditing({ ...plan })}>
+                    Edit
+                  </button>
+                  <button type="button" className="danger" onClick={() => onDelete(plan)}>
+                    Delete
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       {editing ? (
         <form className="grid" onSubmit={onSave}>
           <h2>Edit {editing.code}</h2>
