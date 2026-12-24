@@ -12,6 +12,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import com.ratelimiter.core.ConsumeResult;
 import com.ratelimiter.core.Outcome;
@@ -133,6 +134,110 @@ class SharedRateLimiterTest {
     }
 
     @Test
+    void overlappingCallersRetryAfterTheSharedConnectFails() throws Exception {
+        int port = closedPort();
+        RedisClientSettings settings = RedisClientSettings.of("127.0.0.1", port);
+        CountDownLatch insideConnect = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger connects = new AtomicInteger();
+        AtomicReference<RedisTokenBucketRateLimiter> connected = new AtomicReference<>();
+        SharedRateLimiter limiter = new SharedRateLimiter(settings, ignored -> {
+            if (connects.incrementAndGet() == 1) {
+                insideConnect.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("timed out waiting to finish connect");
+                    }
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("connect interrupted", exception);
+                }
+                throw new IllegalStateException("down");
+            }
+            RedisTokenBucketRateLimiter client = LettuceRateLimiterClient.connect(settings);
+            connected.set(client);
+            return client;
+        });
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        AtomicReference<Thread> waiter = new AtomicReference<>();
+        try {
+            Future<ConsumeResult> first = pool.submit(() -> limiter.tryConsume(7, 8, 1, 1, 60));
+            assertTrue(insideConnect.await(5, TimeUnit.SECONDS));
+            Future<ConsumeResult> second = pool.submit(() -> {
+                waiter.set(Thread.currentThread());
+                return limiter.tryConsume(7, 8, 1, 1, 60);
+            });
+            awaitSharedJoin(waiter);
+            assertEquals(1, limiter.connectAttempts());
+            release.countDown();
+
+            assertEquals(Outcome.UNAVAILABLE, first.get(5, TimeUnit.SECONDS).outcome());
+            assertEquals(Outcome.UNAVAILABLE, second.get(5, TimeUnit.SECONDS).outcome());
+            assertEquals(2, connects.get());
+            assertEquals(2, limiter.connectAttempts());
+            assertEquals(2, limiter.consumeAttempts());
+            limiter.close();
+            assertEquals(1, limiter.delegateCloses());
+        } finally {
+            release.countDown();
+            limiter.close();
+            RedisTokenBucketRateLimiter client = connected.get();
+            if (client != null) {
+                client.close();
+            }
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void overlappingCallersStayUnavailableWhenTheRetryConnectAlsoFails() throws Exception {
+        CountDownLatch insideConnect = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger connects = new AtomicInteger();
+        SharedRateLimiter limiter = new SharedRateLimiter(
+                RedisClientSettings.of("127.0.0.1", 1),
+                settings -> {
+                    if (connects.incrementAndGet() == 1) {
+                        insideConnect.countDown();
+                        try {
+                            if (!release.await(5, TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("timed out waiting to finish connect");
+                            }
+                        } catch (InterruptedException exception) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException("connect interrupted", exception);
+                        }
+                    }
+                    throw new IllegalStateException("down");
+                });
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        AtomicReference<Thread> waiter = new AtomicReference<>();
+        try {
+            Future<ConsumeResult> first = pool.submit(() -> limiter.tryConsume(1, 1, 1, 1, 60));
+            assertTrue(insideConnect.await(5, TimeUnit.SECONDS));
+            Future<ConsumeResult> second = pool.submit(() -> {
+                waiter.set(Thread.currentThread());
+                return limiter.tryConsume(1, 1, 1, 1, 60);
+            });
+            awaitSharedJoin(waiter);
+            assertEquals(1, limiter.connectAttempts());
+            release.countDown();
+
+            assertEquals(Outcome.UNAVAILABLE, first.get(5, TimeUnit.SECONDS).outcome());
+            assertEquals(Outcome.UNAVAILABLE, second.get(5, TimeUnit.SECONDS).outcome());
+            assertEquals(2, connects.get());
+            assertEquals(2, limiter.connectAttempts());
+            assertEquals(2, limiter.consumeAttempts());
+            limiter.close();
+            assertEquals(0, limiter.delegateCloses());
+        } finally {
+            release.countDown();
+            limiter.close();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void closeReleasesTheSharedClientOnce() throws Exception {
         int port = closedPort();
         RedisClientSettings settings = RedisClientSettings.of("127.0.0.1", port);
@@ -147,6 +252,34 @@ class SharedRateLimiterTest {
         } finally {
             real.close();
         }
+    }
+
+    private static void awaitSharedJoin(AtomicReference<Thread> waiter) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            Thread thread = waiter.get();
+            if (thread != null && blockedInSharedJoin(thread)) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+        fail("second caller did not join the in-flight connect");
+    }
+
+    private static boolean blockedInSharedJoin(Thread thread) {
+        boolean inJoin = false;
+        boolean inCurrent = false;
+        for (StackTraceElement frame : thread.getStackTrace()) {
+            if ("java.util.concurrent.CompletableFuture".equals(frame.getClassName())
+                    && ("join".equals(frame.getMethodName()) || "waitingGet".equals(frame.getMethodName()))) {
+                inJoin = true;
+            }
+            if ("com.ratelimiter.gateway.config.SharedRateLimiter".equals(frame.getClassName())
+                    && "current".equals(frame.getMethodName())) {
+                inCurrent = true;
+            }
+        }
+        return inJoin && inCurrent;
     }
 
     private static int closedPort() throws Exception {

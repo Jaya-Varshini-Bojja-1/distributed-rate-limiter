@@ -86,20 +86,23 @@ public final class SharedRateLimiter implements RateLimiter, AutoCloseable {
     }
 
     private RedisTokenBucketRateLimiter current() {
-        RedisTokenBucketRateLimiter existing = delegate;
-        if (existing != null) {
-            return existing;
+        for (int round = 0; round < 2; round++) {
+            RedisTokenBucketRateLimiter existing = delegate;
+            if (existing != null) {
+                return existing;
+            }
+            CompletableFuture<RedisTokenBucketRateLimiter> created = new CompletableFuture<>();
+            CompletableFuture<RedisTokenBucketRateLimiter> previous = startup.compareAndExchange(null, created);
+            if (previous == null) {
+                return connectFirst(created);
+            }
+            try {
+                return previous.join();
+            } catch (CompletionException exception) {
+                // The shared attempt failed. A waiter may make one more initialization round.
+            }
         }
-        CompletableFuture<RedisTokenBucketRateLimiter> created = new CompletableFuture<>();
-        CompletableFuture<RedisTokenBucketRateLimiter> previous = startup.compareAndExchange(null, created);
-        if (previous == null) {
-            return connectFirst(created);
-        }
-        try {
-            return previous.join();
-        } catch (CompletionException exception) {
-            return delegate;
-        }
+        return delegate;
     }
 
     private RedisTokenBucketRateLimiter connectFirst(CompletableFuture<RedisTokenBucketRateLimiter> created) {
